@@ -454,3 +454,75 @@ fn the_api_key_comes_from_the_environment_only_and_is_hidden() {
         "there is no flag for it"
     );
 }
+
+#[test]
+fn demo_snapshots_go_to_stdout_or_a_file() {
+    let out = run(&["--demo", "--snapshot", "80x24"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let screen = text(&out.stdout);
+    assert_eq!(screen.lines().count(), 24);
+    for needle in [
+        "flare-top  ● RUNNING",
+        "demo-model-8b · demo",
+        "╭ PREFILL",
+        "ACTIVE",
+        "q quit",
+    ] {
+        assert!(screen.contains(needle), "missing {needle:?}:\n{screen}");
+    }
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let svg = dir.join("cli-demo.svg");
+    let out = run(
+        &[
+            "--demo",
+            "--snapshot",
+            "100x30",
+            "--out",
+            svg.to_str().expect("a UTF-8 path"),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty());
+    let written = std::fs::read_to_string(&svg).expect("the SVG was written");
+    assert!(written.starts_with("<svg ") && written.trim_end().ends_with("</svg>"));
+
+    let ansi = dir.join("cli-demo.ans");
+    let out = run(
+        &[
+            "--demo",
+            "--snapshot",
+            "100x30",
+            "--out",
+            ansi.to_str().expect("a UTF-8 path"),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        std::fs::read_to_string(&ansi)
+            .expect("written")
+            .contains("\x1b[0;")
+    );
+}
+
+#[test]
+fn an_unwritable_snapshot_file_exits_1() {
+    let out = run(
+        &[
+            "--demo",
+            "--snapshot",
+            "20x5",
+            "--out",
+            "/nonexistent-dir/x.txt",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("cannot write /nonexistent-dir/x.txt"),
+        "{}",
+        text(&out.stderr)
+    );
+}

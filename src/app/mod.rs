@@ -21,10 +21,16 @@ use ratatui::{
 
 use crate::{
     cli::{ColorChoice, Config, Mode, ThemeChoice},
+    demo,
     feature::Feature,
     flare,
     model::{batch::SourceEvent, runner, source::Source, store::Store},
-    ui::theme::{Depth, FLARE, Look, Theme, detect_depth},
+    snapshot,
+    ui::{
+        glyphs::{self, Glyphs},
+        panel::{Page, Panel, UiState},
+        theme::{Depth, FLARE, Look, Theme, detect_depth},
+    },
 };
 
 use terminal::Screen;
@@ -35,6 +41,8 @@ const MIN_FRAME: Duration = Duration::from_millis(33);
 const TICK: Duration = Duration::from_secs(1);
 /// Messages the channel holds before sources drop samples.
 const CHANNEL: usize = 64;
+/// Seconds of history `--demo` starts with.
+const DEMO_HISTORY: u32 = 121;
 
 /// Everything the UI thread reacts to.
 pub enum Msg {
@@ -65,6 +73,9 @@ pub fn local_time() -> String {
 /// UI state, owned by the UI thread.
 pub struct App {
     store: Store,
+    panels: Vec<Box<dyn Panel>>,
+    ui: UiState,
+    glyphs: Glyphs,
     authority: String,
     interval: Duration,
     interval_text: String,
@@ -75,11 +86,26 @@ pub struct App {
 }
 
 impl App {
-    /// An app for `config` over `store`, drawn with `theme`, reading the time from `clock`.
-    pub fn new(config: &Config, theme: Theme, clock: Clock, store: Store) -> App {
+    /// An app for `config` over `store` and `panels`, drawn with `theme`,
+    /// reading the time from `clock`.
+    pub fn new(
+        config: &Config,
+        theme: Theme,
+        clock: Clock,
+        store: Store,
+        panels: Vec<Box<dyn Panel>>,
+    ) -> App {
+        let authority = if config.demo.is_some() {
+            demo::ADDRESS
+        } else {
+            config.url.authority()
+        };
         App {
             store,
-            authority: config.url.authority().to_owned(),
+            panels,
+            ui: UiState::default(),
+            glyphs: Glyphs::new(glyphs::Charset::Unicode),
+            authority: authority.to_owned(),
             interval: config.interval,
             interval_text: format!("every {} s", seconds(config.interval)),
             clock,
@@ -101,16 +127,51 @@ impl App {
                 self.store.ingest(event);
                 true
             }
-            Msg::Key(key) => {
-                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
-                    || (ctrl && key.code == KeyCode::Char('c'))
-                {
-                    self.quit = true;
-                }
-                false
+            Msg::Key(key) => self.key(key),
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let pages = self.pages();
+        let current = pages.iter().position(|p| *p == self.ui.page).unwrap_or(0);
+        let page = match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => {
+                self.quit = true;
+                return false;
+            }
+            KeyCode::Char('c') if ctrl => {
+                self.quit = true;
+                return false;
+            }
+            KeyCode::Right | KeyCode::Tab => Some((current + 1) % pages.len()),
+            KeyCode::Left | KeyCode::BackTab => Some((current + pages.len() - 1) % pages.len()),
+            KeyCode::Char(c @ '1'..='9') => {
+                let index = c as usize - '1' as usize;
+                (index < pages.len()).then_some(index)
+            }
+            _ => None,
+        };
+        match page.and_then(|i| pages.get(i)) {
+            Some(&page) if page != self.ui.page => {
+                self.ui.page = page;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The pages with a visible panel, Overview always first.
+    pub fn pages(&self) -> Vec<Page> {
+        let mut pages = vec![Page::OVERVIEW];
+        for panel in &self.panels {
+            let page = panel.place().page;
+            if !pages.contains(&page) && panel.visible(&self.store) {
+                pages.push(page);
             }
         }
+        pages.sort_by_key(|p| p.order);
+        pages
     }
 
     /// Whether the user or a signal asked to stop.
@@ -126,6 +187,11 @@ impl App {
     /// The store.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The glyph set, with the detected charset.
+    pub fn set_glyphs(&mut self, glyphs: Glyphs) {
+        self.glyphs = glyphs;
     }
 
     /// Records the last panic on another thread, shown in the hint bar.
@@ -150,16 +216,46 @@ fn seconds(interval: Duration) -> String {
     }
 }
 
-/// Every module's contribution, in one explicit list.
-fn features(config: &Config) -> Vec<Feature> {
-    let api_key = config.api_key.as_ref().map(|key| key.expose().to_owned());
-    vec![flare::feature(&config.url, api_key)]
+/// Every feature's sources, a store with their derived figures and alarms, and their panels.
+pub struct Parts {
+    /// Sources to poll.
+    pub sources: Vec<Box<dyn Source>>,
+    /// The store, empty.
+    pub store: Store,
+    /// Every panel.
+    pub panels: Vec<Box<dyn Panel>>,
+}
+
+/// Collects every module's contribution from one explicit list.
+pub fn assemble(config: &Config) -> Parts {
+    let features: Vec<Feature> = if config.demo.is_some() {
+        vec![demo::feature()]
+    } else {
+        let api_key = config.api_key.as_ref().map(|key| key.expose().to_owned());
+        vec![flare::feature(&config.url, api_key)]
+    };
+    let (mut sources, mut derived, mut alarms, mut panels) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for feature in features {
+        sources.extend(feature.sources);
+        derived.extend(feature.derived);
+        alarms.extend(feature.alarms);
+        panels.extend(feature.panels);
+    }
+    panels.sort_by_key(|p| (p.place().page.order, p.place().order));
+    Parts {
+        sources,
+        store: Store::new(config.interval, derived, alarms),
+        panels,
+    }
 }
 
 /// Runs flare-top; the exit code follows docs/design.md section 7.1.
 pub fn run(config: &Config) -> ExitCode {
-    if let Some(flag) = unbuilt(config) {
-        return fail(&format!("{flag} is not built yet"));
+    match &config.mode {
+        Mode::Once { .. } => return fail("--once is not built yet"),
+        Mode::Snapshot { size, out } => return snapshot::run(config, *size, out.as_ref()),
+        Mode::Monitor => {}
     }
     let env = |key: &str| std::env::var(key).ok();
     if let Err(why) = check_terminal(&env) {
@@ -168,29 +264,20 @@ pub fn run(config: &Config) -> ExitCode {
         ));
     }
     let (depth, _why) = detect_depth(forced_depth(config.color), &env);
-    let look = match config.theme {
-        ThemeChoice::Terminal => Look::Terminal,
-        ThemeChoice::Flare => Look::Flare,
-    };
     // Colour decisions are made here, not by crossterm: under NO_COLOR it would
     // otherwise emit resets that cancel bold and reverse.
     ratatui::crossterm::style::force_color_output(true);
 
-    let mut sources: Vec<Box<dyn Source>> = Vec::new();
-    let (mut derived, mut alarms) = (Vec::new(), Vec::new());
-    for feature in features(config) {
-        sources.extend(feature.sources);
-        derived.extend(feature.derived);
-        alarms.extend(feature.alarms);
+    let mut parts = assemble(config);
+    // The history ends one interval ago, so the first live poll keeps the demo's
+    // one-sample-per-interval spacing and its first rate is not inflated.
+    if let (Some(_), Some(end)) = (config.demo, Instant::now().checked_sub(config.interval)) {
+        demo::backfill(&mut parts.sources, &mut parts.store, end, DEMO_HISTORY);
     }
-    let store = Store::new(config.interval, derived, alarms);
-    let mut app = App::new(
-        config,
-        Theme::resolve(&FLARE, depth, look),
-        local_time,
-        store,
-    );
-    match monitor(&mut app, sources, config.interval) {
+    let theme = Theme::resolve(&FLARE, depth, look(config.theme));
+    let mut app = App::new(config, theme, local_time, parts.store, parts.panels);
+    app.set_glyphs(Glyphs::new(glyphs::detect_charset(&env).0));
+    match monitor(&mut app, parts.sources, config.interval) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => fail(&format!("terminal error: {err}")),
     }
@@ -205,15 +292,6 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn unbuilt(config: &Config) -> Option<&'static str> {
-    match config.mode {
-        Mode::Once { .. } => Some("--once"),
-        Mode::Snapshot { .. } => Some("--snapshot"),
-        Mode::Monitor if config.demo.is_some() => Some("--demo"),
-        Mode::Monitor => None,
-    }
-}
-
 fn check_terminal(env: &dyn Fn(&str) -> Option<String>) -> Result<(), &'static str> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("stdin or stdout is not a terminal");
@@ -225,13 +303,22 @@ fn check_terminal(env: &dyn Fn(&str) -> Option<String>) -> Result<(), &'static s
     }
 }
 
-fn forced_depth(color: ColorChoice) -> Option<Depth> {
+/// The depth `--color` or `FLARE_TOP_COLOR` asks for, if any.
+pub fn forced_depth(color: ColorChoice) -> Option<Depth> {
     match color {
         ColorChoice::Auto => None,
         ColorChoice::TrueColor => Some(Depth::TrueColor),
         ColorChoice::Xterm256 => Some(Depth::Xterm256),
         ColorChoice::Ansi16 => Some(Depth::Ansi16),
         ColorChoice::Never => Some(Depth::Mono),
+    }
+}
+
+/// The look `--theme` or `FLARE_TOP_THEME` asks for.
+pub fn look(theme: ThemeChoice) -> Look {
+    match theme {
+        ThemeChoice::Terminal => Look::Terminal,
+        ThemeChoice::Flare => Look::Flare,
     }
 }
 
@@ -325,20 +412,5 @@ mod tests {
         for (ms, expected) in cases {
             assert_eq!(seconds(Duration::from_millis(ms)), expected, "{ms} ms");
         }
-    }
-
-    #[test]
-    fn unbuilt_modes_are_named() {
-        let parse = |args: &[&str]| {
-            let argv = std::iter::once("flare-top").chain(args.iter().copied());
-            Config::parse_from(argv, |_| None).unwrap()
-        };
-        assert_eq!(unbuilt(&parse(&[])), None);
-        assert_eq!(unbuilt(&parse(&["--once"])), Some("--once"));
-        assert_eq!(
-            unbuilt(&parse(&["--snapshot", "80x24"])),
-            Some("--snapshot")
-        );
-        assert_eq!(unbuilt(&parse(&["--demo"])), Some("--demo"));
     }
 }

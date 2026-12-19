@@ -1,62 +1,56 @@
-//! The Overview's text lines: the live rates, and Flare's four ledger lines in
-//! its order. An item whose metric was never seen is left out; a known metric
-//! with no value reads `—`.
+//! Flare's four ledger lines, in its order: requests; token totals and
+//! weights; KV tokens and host cache. An item whose metric was never seen is
+//! left out; a known metric with no value reads `—`.
 
-use crate::model::{fmt, metric::Metric, store::Store};
+use crate::{
+    model::{fmt, metric::Metric, store::Store},
+    ui::panels::Item,
+};
 
 use super::metrics::{
-    ACCEPTANCE, ACTIVE_REQUESTS, CACHE_REUSED_TOKENS, CACHED_KV_TOKENS, DECODE_WEIGHT_BYTES, DEPTH,
+    ACTIVE_REQUESTS, CACHE_REUSED_TOKENS, CACHED_KV_TOKENS, DECODE_WEIGHT_BYTES,
     FIRST_RESPONSE_MEDIAN, FREE_KV_TOKENS, FREE_REQUEST_SLOTS, GENERATED_TOKENS,
     HOST_CACHE_BYTES_IN, HOST_CACHE_BYTES_OUT, HOST_CACHE_DISK_RECORDS, HOST_CACHE_HITS,
     HOST_CACHE_MEMORY_RECORDS, HOST_CACHE_REUSED_TOKENS, PENDING_REQUESTS, PREFILL_TOKENS,
-    REQUESTS_COMPLETED, REQUESTS_FAILED, SPECULATIVE_ROUNDS, TOTAL_KV_TOKENS, WEIGHT_BANDWIDTH,
+    REQUESTS_COMPLETED, REQUESTS_FAILED, TOTAL_KV_TOKENS, WEIGHT_BANDWIDTH,
 };
 
-/// One `LABEL value` item; an empty label prints the value alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item {
-    /// Uppercase label.
-    pub label: &'static str,
-    /// Formatted value with its unit.
-    pub value: String,
+/// The metrics of the requests line.
+pub const REQUESTS_NEEDS: &[&Metric] = &[
+    &ACTIVE_REQUESTS,
+    &PENDING_REQUESTS,
+    &FREE_REQUEST_SLOTS,
+    &REQUESTS_COMPLETED,
+    &REQUESTS_FAILED,
+    &FIRST_RESPONSE_MEDIAN,
+];
+/// The metrics of the totals line.
+pub const TOTALS_NEEDS: &[&Metric] = &[
+    &PREFILL_TOKENS,
+    &GENERATED_TOKENS,
+    &CACHE_REUSED_TOKENS,
+    &WEIGHT_BANDWIDTH,
+];
+/// The metrics of the two cache lines.
+pub const CACHES_NEEDS: &[&Metric] = &[
+    &CACHED_KV_TOKENS,
+    &FREE_KV_TOKENS,
+    &TOTAL_KV_TOKENS,
+    &HOST_CACHE_HITS,
+    &HOST_CACHE_REUSED_TOKENS,
+    &HOST_CACHE_MEMORY_RECORDS,
+    &HOST_CACHE_DISK_RECORDS,
+    &HOST_CACHE_BYTES_OUT,
+    &HOST_CACHE_BYTES_IN,
+];
+
+fn count(store: &Store, metric: &Metric) -> String {
+    fmt::known(store.total(metric), fmt::count)
 }
 
-fn item(label: &'static str, value: String) -> Item {
-    Item { label, value }
-}
-
-/// Rates as the plot titles show them: PREFILL, GENERATION, VERIFY,
-/// ACCEPTANCE, DEPTH.
-pub fn rates(store: &Store) -> Vec<Item> {
-    let rate =
-        |m: &Metric, unit: &str| format!("{} {unit}", fmt::known(store.latest(m), fmt::sig3));
+/// `ACTIVE 1   QUEUED 0   FREE SLOTS 7   COMPLETE 1325   FAILED 2   1ST RESP 420 ms`.
+pub fn requests(store: &Store) -> Vec<Vec<Item>> {
     let mut items = Vec::new();
-    if store.has(&PREFILL_TOKENS) {
-        items.push(item("PREFILL", rate(&PREFILL_TOKENS, "tok/s")));
-    }
-    if store.has(&GENERATED_TOKENS) {
-        items.push(item("GENERATION", rate(&GENERATED_TOKENS, "tok/s")));
-    }
-    if store.has(&SPECULATIVE_ROUNDS) {
-        items.push(item("VERIFY", rate(&SPECULATIVE_ROUNDS, "steps/s")));
-    }
-    if store.has(&ACCEPTANCE) {
-        items.push(item(
-            "ACCEPTANCE",
-            fmt::known(store.latest(&ACCEPTANCE), fmt::sig3),
-        ));
-    }
-    if store.has(&DEPTH) {
-        items.push(item("DEPTH", fmt::known(store.latest(&DEPTH), fmt::sig3)));
-    }
-    items
-}
-
-/// Flare's four ledger lines: requests; token totals and weights; KV tokens;
-/// host cache. A line with no seen metric is empty.
-pub fn ledger(store: &Store) -> [Vec<Item>; 4] {
-    let count = |m: &Metric| fmt::known(store.total(m), fmt::count);
-    let mut requests = Vec::new();
     for (metric, label) in [
         (&ACTIVE_REQUESTS, "ACTIVE"),
         (&PENDING_REQUESTS, "QUEUED"),
@@ -65,67 +59,69 @@ pub fn ledger(store: &Store) -> [Vec<Item>; 4] {
         (&REQUESTS_FAILED, "FAILED"),
     ] {
         if store.has(metric) {
-            requests.push(item(label, count(metric)));
+            items.push(Item::new(label, count(store, metric)));
         }
     }
     if let Some(median) = store.latest(&FIRST_RESPONSE_MEDIAN) {
-        requests.push(item("1ST RESP", fmt::latency(median)));
+        items.push(Item::new("1ST RESP", fmt::latency(median)));
     }
+    vec![items]
+}
 
-    let mut totals = Vec::new();
+/// `PREFILL 2623466   GENERATED 322237   REUSED 1904128   WEIGHTS ≈113 GB/s`;
+/// weights only when the server declares its decode weight bytes.
+pub fn totals(store: &Store) -> Vec<Vec<Item>> {
+    let mut items = Vec::new();
     for (metric, label) in [
         (&PREFILL_TOKENS, "PREFILL"),
         (&GENERATED_TOKENS, "GENERATED"),
         (&CACHE_REUSED_TOKENS, "REUSED"),
     ] {
         if store.has(metric) {
-            totals.push(item(label, count(metric)));
+            items.push(Item::new(label, count(store, metric)));
         }
     }
-    let declares_weights = store.latest(&DECODE_WEIGHT_BYTES).is_some_and(|b| b > 0.0);
-    if declares_weights {
-        totals.push(item(
-            "WEIGHTS",
-            format!(
-                "≈{}",
-                fmt::known(store.latest(&WEIGHT_BANDWIDTH), fmt::byte_rate)
-            ),
-        ));
+    if store.latest(&DECODE_WEIGHT_BYTES).is_some_and(|b| b > 0.0) {
+        let weights = fmt::known(store.latest(&WEIGHT_BANDWIDTH), fmt::byte_rate);
+        items.push(Item::new("WEIGHTS", format!("≈{weights}")));
     }
+    vec![items]
+}
 
+/// `KV TOKENS … cached / … free / … total` and `HOST CACHE … hits   … reused   …`.
+pub fn caches(store: &Store) -> Vec<Vec<Item>> {
     let mut kv = Vec::new();
     if store.has(&TOTAL_KV_TOKENS) {
-        kv.push(item(
+        kv.push(Item::new(
             "KV TOKENS",
             format!(
                 "{} cached / {} free / {} total",
-                count(&CACHED_KV_TOKENS),
-                count(&FREE_KV_TOKENS),
-                count(&TOTAL_KV_TOKENS)
+                count(store, &CACHED_KV_TOKENS),
+                count(store, &FREE_KV_TOKENS),
+                count(store, &TOTAL_KV_TOKENS)
             ),
         ));
     }
-
     let mut host = Vec::new();
     if store.has(&HOST_CACHE_HITS) {
         let bytes = |m: &Metric| fmt::known(store.total(m), fmt::bytes);
-        host.push(item(
+        host.push(Item::new(
             "HOST CACHE",
-            format!("{} hits", count(&HOST_CACHE_HITS)),
+            format!("{} hits", count(store, &HOST_CACHE_HITS)),
         ));
-        host.push(item(
+        host.push(Item::new(
             "",
-            format!("{} reused", count(&HOST_CACHE_REUSED_TOKENS)),
+            format!("{} reused", count(store, &HOST_CACHE_REUSED_TOKENS)),
         ));
-        host.push(item(
+        host.push(Item::new(
             "",
             format!(
                 "{} in memory / {} on disk",
-                count(&HOST_CACHE_MEMORY_RECORDS),
-                count(&HOST_CACHE_DISK_RECORDS)
+                count(store, &HOST_CACHE_MEMORY_RECORDS),
+                count(store, &HOST_CACHE_DISK_RECORDS)
             ),
         ));
-        host.push(item(
+        host.push(Item::new(
             "",
             format!(
                 "{} out / {} in",
@@ -134,5 +130,5 @@ pub fn ledger(store: &Store) -> [Vec<Item>; 4] {
             ),
         ));
     }
-    [requests, totals, kv, host]
+    vec![kv, host]
 }

@@ -7,28 +7,31 @@ use std::time::Duration;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Modifier,
     text::{Line, Span},
 };
 
 use crate::{
-    flare::{
-        self, Badge,
-        ledger::{self, Item},
-        prom::ScanStats,
-    },
+    flare::{self, Badge, prom::ScanStats},
     model::{fmt, source::SourceError},
-    ui::theme::{Role, Theme},
+    ui::{
+        layout::{Request, plan},
+        panel::{Cx, Panel},
+        theme::{Role, Theme},
+    },
 };
 
 use super::App;
 
 /// Space kept between the left and right parts of a bar.
 const GAP: usize = 2;
-/// Space between ledger items.
-const ITEM_GAP: &str = "   ";
 /// UNREACHABLE turns from a notice into an alert after this long.
 const ALERT_AFTER: Duration = Duration::from_secs(10);
+/// Below this body width the page is a compact list.
+const COMPACT_WIDTH: u16 = 64;
+/// Below this body height the page is a compact list: one plot row (7), a
+/// one-GPU card (4) and the first ledger line (1).
+const COMPACT_HEIGHT: u16 = 12;
 
 /// Draws the whole screen. Any size is safe, including 0x0.
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
@@ -100,9 +103,9 @@ fn header(app: &App, area: Rect, buf: &mut Buffer) -> bool {
     let fixed = Line::from(left.clone()).width();
 
     let (glyph, glyph_style) = match (&status.error, status.latency) {
-        (Some(_), _) => ("✕", theme.role(Role::Alert)),
-        (None, Some(_)) => ("●", theme.role(Role::Ok)),
-        (None, None) => ("◌", theme.role(Role::Accent)),
+        (Some(_), _) => (app.glyphs.fail, theme.role(Role::Alert)),
+        (None, Some(_)) => (app.glyphs.ok, theme.role(Role::Ok)),
+        (None, None) => (app.glyphs.waiting, theme.role(Role::Accent)),
     };
     let mut right = vec![
         Span::styled("flare ", muted),
@@ -181,89 +184,81 @@ fn address(model: Option<&str>, authority: &str, room: usize) -> String {
     format!("{shortened}{suffix}")
 }
 
+/// ` ← →  Overview   GPU   Server`, the current page as a chip.
 fn tabs(app: &App, area: Rect, buf: &mut Buffer) {
     let theme = &app.theme;
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(" ← →", theme.role(Role::Muted)),
         Span::raw(" "),
-        Span::styled(" Overview ", theme.badge(Role::Accent)),
-    ]);
-    put(buf, area, 0, &line);
+    ];
+    for page in app.pages() {
+        let label = format!(" {} ", page.title);
+        if page == app.ui.page {
+            spans.push(Span::styled(label, theme.badge(Role::Accent)));
+        } else {
+            spans.push(Span::styled(label, theme.role(Role::Muted)));
+        }
+        spans.push(Span::raw(" "));
+    }
+    put(buf, area, 0, &Line::from(spans));
 }
 
-/// The rates line at the top, Flare's ledger lines at the bottom; a waiting
-/// message until the first sample.
+/// The current page's visible panels, laid out by `plan`, or a compact list
+/// when the window is too small for plots.
 fn body(app: &App, area: Rect, buf: &mut Buffer) {
-    let theme = &app.theme;
-    let rates = ledger::rates(&app.store);
-    let ledger: Vec<(usize, Vec<Item>)> = ledger::ledger(&app.store)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, items)| !items.is_empty())
+    let page = if app.pages().contains(&app.ui.page) {
+        app.ui.page
+    } else {
+        crate::ui::panel::Page::OVERVIEW
+    };
+    let panels: Vec<&dyn Panel> = app
+        .panels
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|p| p.place().page == page && p.visible(&app.store))
         .collect();
-    if rates.is_empty() && ledger.is_empty() {
-        let line = Line::styled("waiting for first sample…", theme.role(Role::Muted));
+    let compact = area.width < COMPACT_WIDTH || area.height < COMPACT_HEIGHT;
+    let cx = Cx {
+        store: &app.store,
+        theme: &app.theme,
+        glyphs: &app.glyphs,
+        ui: &app.ui,
+        compact,
+        width: area.width,
+        stale: None,
+    };
+    if panels.is_empty() {
+        let line = Line::styled("waiting for first sample…", app.theme.role(Role::Muted));
         let x = area.width.saturating_sub(line_width(&line)) / 2;
         put(buf, row(area, area.height / 2), x, &line);
         return;
     }
-    let width = usize::from(area.width);
-    if area.height >= 2 && !rates.is_empty() {
-        put(
-            buf,
-            row(area, 1),
-            0,
-            &items_line(
-                &rates,
-                theme.role(Role::Muted),
-                theme.role(Role::Text),
-                width,
-            ),
-        );
+    if compact {
+        let mut ordered = panels;
+        ordered.sort_by_key(|p| std::cmp::Reverse(p.place().keep));
+        let mut lines: Vec<Line<'static>> = ordered.iter().flat_map(|p| p.summary(&cx)).collect();
+        // The hint always gets the last row; the least important lines give way.
+        lines.truncate(usize::from(area.height.saturating_sub(1)));
+        lines.push(Line::styled(
+            " enlarge the window to see the plots",
+            app.theme.role(Role::Muted),
+        ));
+        for (y, line) in (0..area.height).zip(&lines) {
+            put(buf, row(area, y), 0, line);
+        }
+        return;
     }
-    let first = area
-        .height
-        .saturating_sub(u16::try_from(ledger.len()).unwrap_or(u16::MAX));
-    for (offset, (index, items)) in ledger.iter().enumerate() {
-        let y = first + u16::try_from(offset).unwrap_or(u16::MAX);
-        if y < 3.min(area.height) || y >= area.height {
-            continue;
-        }
-        let style = if *index == 0 {
-            theme.role(Role::Text)
-        } else {
-            theme.role(Role::Muted)
-        };
-        put(
-            buf,
-            row(area, y),
-            0,
-            &items_line(items, style, style, width),
-        );
+    let requests: Vec<Request> = panels
+        .iter()
+        .map(|p| Request {
+            width: p.place().width,
+            rows: p.rows(&cx),
+            keep: p.place().keep,
+        })
+        .collect();
+    for (index, rect) in plan(&requests, area, false) {
+        panels[index].render(&cx, rect, buf);
     }
-}
-
-/// ` LABEL value   LABEL value`, dropping whole items from the end when they do not fit.
-fn items_line(items: &[Item], label: Style, value: Style, width: usize) -> Line<'static> {
-    let mut spans = vec![Span::raw(" ")];
-    let mut used = 1;
-    for (i, item) in items.iter().enumerate() {
-        let text_len =
-            text_width(item.label) + usize::from(!item.label.is_empty()) + text_width(&item.value);
-        let gap = if i == 0 { 0 } else { ITEM_GAP.len() };
-        if used + gap + text_len > width {
-            break;
-        }
-        if i > 0 {
-            spans.push(Span::raw(ITEM_GAP));
-        }
-        if !item.label.is_empty() {
-            spans.push(Span::styled(format!("{} ", item.label), label));
-        }
-        spans.push(Span::styled(item.value.clone(), value));
-        used += gap + text_len;
-    }
-    Line::from(spans)
 }
 
 /// Keys on the left; on the right the most urgent of: a worker panic, Flare's
@@ -272,12 +267,13 @@ fn items_line(items: &[Item], label: Style, value: Style, width: usize) -> Line<
 fn hint_bar(app: &App, area: Rect, buf: &mut Buffer, show_interval: bool) {
     let theme = &app.theme;
     let muted = theme.role(Role::Muted);
-    let left = Line::from(vec![
-        Span::raw(" "),
-        Span::styled("q", theme.role(Role::Text)),
-        Span::raw(" "),
-        Span::styled("quit", muted),
-    ]);
+    let key = theme.role(Role::Text);
+    let mut left = vec![Span::raw(" ")];
+    if app.pages().len() > 1 {
+        left.extend([Span::styled("←→", key), Span::styled(" page   ", muted)]);
+    }
+    left.extend([Span::styled("q", key), Span::styled(" quit", muted)]);
+    let left = Line::from(left);
     put(buf, area, 0, &left);
     let status = flare::status(&app.store, app.interval);
     let skipped = app.store.fact::<ScanStats>().map_or(0, |s| s.malformed);

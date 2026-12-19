@@ -5,6 +5,7 @@ pub mod derived;
 pub mod fetch;
 pub mod ledger;
 pub mod metrics;
+pub mod panels;
 pub mod prom;
 pub mod source;
 
@@ -14,7 +15,7 @@ use crate::{
     cli::FlareUrl,
     feature::Feature,
     model::{
-        source::SourceError,
+        source::{Source, SourceError},
         store::{Health, Store},
     },
 };
@@ -25,12 +26,18 @@ use source::{FlareSource, ModelInfo, NAME};
 /// How long `↻ restarted` shows after a restart.
 const RESTART_CHIP: Duration = Duration::from_secs(10);
 
-/// Flare's contribution: its source and derived figures.
+/// Flare's contribution: its HTTP source, derived figures and panels.
 pub fn feature(url: &FlareUrl, api_key: Option<String>) -> Feature {
+    feature_with(Box::new(FlareSource::new(url, api_key)))
+}
+
+/// The same contribution around another source (`--demo`).
+pub fn feature_with(source: Box<dyn Source>) -> Feature {
     Feature {
-        sources: vec![Box::new(FlareSource::new(url, api_key))],
+        sources: vec![source],
         derived: derived::derived(),
         alarms: Vec::new(),
+        panels: panels::panels(),
     }
 }
 

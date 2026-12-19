@@ -1,6 +1,5 @@
 //! The extension recipes of docs/design.md section 4.6, compiled and run
-//! against the real types, so the recipes stay true. Recipes for panels join
-//! with the `Panel` trait.
+//! against the real types, so the recipes stay true.
 
 use std::time::Duration;
 
@@ -15,7 +14,16 @@ use flare_top::{
         source::{Source, SourceError},
         store::Store,
     },
+    ui::{
+        frame::PanelFrame,
+        glyphs::{Charset, Glyphs},
+        panel::{Cx, Page, Panel, Place, Rows, UiState},
+        panels::{PlotPanel, PlotSeries},
+        theme::{Depth, FLARE, Hue, Look, Role, Theme},
+        widgets::meter,
+    },
 };
+use ratatui::{buffer::Buffer, layout::Rect, text::Line};
 
 // Recipe A: a figure Flare already exposes is one const (plus an entry in the
 // list the source scans). `.summed()` folds its label sets.
@@ -30,10 +38,10 @@ fn recipe_a_a_new_metric_is_one_const() {
     assert_eq!(batch.value(&EVICTIONS), Some(5.0));
 }
 
-// Recipe B: a new source is one module plus one line in the feature list.
+// Recipe B: a new source and a plot for it are one module plus one line in
+// the feature list. Recipe D: a derived figure is one entry in the feature.
 pub const MEM_TOTAL: Metric = Metric::gauge("host_mem_total", "HOST MEM", Unit::Bytes);
 pub const MEM_AVAILABLE: Metric = Metric::gauge("host_mem_available", "MEM AVAILABLE", Unit::Bytes);
-// Recipe D: a derived figure is one entry in the feature.
 pub const MEM_USED: Metric = Metric::gauge("host_mem_used_ratio", "MEM USED", Unit::Ratio);
 
 struct MemSource;
@@ -74,6 +82,48 @@ impl Source for MemSource {
     }
 }
 
+// Recipe E: a new page is a const; its tab appears when one of its panels is visible.
+pub const HOST: Page = Page {
+    id: "host",
+    title: "Host",
+    order: 3,
+};
+
+// Recipe C: a panel with its own drawing; `PanelFrame` gives the chrome.
+struct MemBar;
+
+impl Panel for MemBar {
+    fn id(&self) -> &'static str {
+        "host.mem"
+    }
+
+    fn needs(&self) -> &[&'static Metric] {
+        &[&MEM_USED]
+    }
+
+    fn place(&self) -> Place {
+        Place::full(HOST, 20, 6)
+    }
+
+    fn rows(&self, _cx: &Cx<'_>) -> Rows {
+        Rows::Fixed(3)
+    }
+
+    fn render(&self, cx: &Cx<'_>, area: Rect, buf: &mut Buffer) {
+        let inner = PanelFrame::new(Line::raw(" HOST MEMORY ")).render(cx, area, buf);
+        let used = cx.store.latest(&MEM_USED).unwrap_or(0.0);
+        let track = cx.theme.track_is_glyph().then_some(cx.glyphs.track);
+        meter::draw(
+            inner,
+            buf,
+            used,
+            cx.theme.hue(Hue::Purple),
+            cx.theme.role(Role::Track),
+            track,
+        );
+    }
+}
+
 pub fn feature() -> Feature {
     Feature {
         sources: vec![Box::new(MemSource)],
@@ -86,15 +136,28 @@ pub fn feature() -> Feature {
             },
         }],
         alarms: Vec::new(),
+        panels: vec![
+            Box::new(PlotPanel::new(
+                "host.available",
+                vec![PlotSeries {
+                    metric: &MEM_AVAILABLE,
+                    hue: Hue::Purple,
+                    unit: "",
+                }],
+                Place::half(HOST, 10, 2),
+            )),
+            Box::new(MemBar),
+        ],
     }
 }
 
 #[test]
-fn recipe_b_and_d_a_new_source_and_derived_figure_reach_the_store() {
+fn recipes_b_c_d_e_reach_the_store_and_the_screen() {
     let Feature {
         mut sources,
         derived,
         alarms,
+        panels,
     } = feature();
     let event = poll_once(sources[0].as_mut());
     let mut store = Store::new(Duration::from_secs(1), derived, alarms);
@@ -105,4 +168,27 @@ fn recipe_b_and_d_a_new_source_and_derived_figure_reach_the_store() {
             .latest(&MEM_USED)
             .is_some_and(|r| (0.0..=1.0).contains(&r))
     );
+
+    let theme = Theme::resolve(&FLARE, Depth::TrueColor, Look::Terminal);
+    let glyphs = Glyphs::new(Charset::Unicode);
+    let ui = UiState {
+        page: HOST,
+        ..UiState::default()
+    };
+    let cx = Cx {
+        store: &store,
+        theme: &theme,
+        glyphs: &glyphs,
+        ui: &ui,
+        compact: false,
+        width: 40,
+        stale: None,
+    };
+    for panel in &panels {
+        assert!(panel.visible(&store), "{} is visible", panel.id());
+        assert_eq!(panel.place().page, HOST);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 8));
+        panel.render(&cx, buf.area, &mut buf);
+        assert_eq!(buf[(0, 0)].symbol(), "╭", "{} draws its frame", panel.id());
+    }
 }

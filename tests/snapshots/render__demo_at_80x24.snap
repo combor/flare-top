@@ -1,0 +1,28 @@
+---
+source: tests/render.rs
+expression: "snapshot::to_text(&render(&demo_app(Depth::Mono, Look::Terminal), 80, 24))"
+---
+ flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo
+ ← →  Overview
+╭ PREFILL  65.0 tok/s ───── peak 16.0k ╮╭ GENERATION  112 tok/s ───── peak 150 ╮
+│                                      ││                                      │
+│⡄        ⣾        ⣾        ⣾        ⢰⡇││⢀⣀⢠⠒⠒⠉⢆⡠⡀ ⡀⢠⠢⠔⠉⠢⠤⡄  ⡠⠤⠴⠉⠢⠲⡀⢀ ⢀⢄⡔⠑⠒⠙⢄⠤⡀│
+│⢱        ⣿        ⡏⡆       ⡏⡆       ⢸⡇││⠃ ⠁     ⠈⠊⠈⠁     ⠈⠉⠑⠃     ⠈⠁⠑⠁       ⠑│
+│⢸       ⢀⢿       ⢀⠇⡇       ⡇⡇       ⡸⡇││                                      │
+│⢸       ⢸⢸       ⢸ ⡇       ⡇⡇       ⡇⡇││                                      │
+│⢸       ⢸ ⡇      ⢸ ⡇       ⡇⢸       ⡇⠈││                                      │
+│⠸⣀⣀⣀⣀⣀⣀⣀⣸ ⢇⣀⣀⣀⣀⣀⣀⣸ ⢇⣀⣀⣀⣀⣀⣀⣀⡇⠸⣀⣀⣀⣀⣀⣀⣀⡇ ││                                      │
+╰ −120s ────────────────────────── now ╯╰ −120s ────────────────────────── now ╯
+╭ VERIFY  41.5 steps/s ───── peak 41.5 ╮╭ ACCEPTANCE  2.46 / DEPTH 3.01 ───────╮
+│      ⢀⣀⣀            ⢀⣀⣀⡀           ⢀⣀││⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀⡀│
+│⡠⠤⠔⠒⠊⠉⠁  ⠉⠉⠒⠒⠤⠤⣀⠤⠔⠒⠊⠉⠁  ⠈⠉⠑⠒⠤⠤⣀⠤⠤⠒⠒⠉⠁ ││    ⣀⡀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⢄⣀⣀⣀⣀⣀⣀⡀        ⢀⣀⢀⣀⣀⣀│
+│                                      ││⠉⠉⠉⠉ ⠈                 ⠈⠉⠉⠉⠉⠉⠉⠉⠉⠁ ⠁   │
+│                                      ││                                      │
+│                                      ││                                      │
+│                                      ││                                      │
+╰ −120s ────────────────────────── now ╯╰ −120s ────────────────────────── now ╯
+ ACTIVE 2   QUEUED 0   FREE SLOTS 6   COMPLETE 1369   FAILED 2   1ST RESP 391 ms
+ PREFILL 2816700   GENERATED 335757   REUSED 2051690   WEIGHTS ≈124 GB/s
+ KV TOKENS 98304 cached / 253952 free / 524288 total
+ HOST CACHE 336 hits   1248400 reused   42 in memory / 118 on disk
+ q quit                                                             every 1.0 s

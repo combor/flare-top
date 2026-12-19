@@ -1,7 +1,10 @@
-//! What one module contributes: its sources, derived figures and alarms.
-//! `app` collects every feature in one list; nothing registers itself.
+//! What one module contributes: its sources, derived figures, alarms and
+//! panels. `app` collects every feature in one list; nothing registers itself.
 
-use crate::model::{alarm::Alarm, derived::Derived, source::Source};
+use crate::{
+    model::{alarm::Alarm, derived::Derived, source::Source},
+    ui::panel::Panel,
+};
 
 /// A module's contribution.
 #[derive(Default)]
@@ -12,4 +15,6 @@ pub struct Feature {
     pub derived: Vec<Derived>,
     /// Alarm rules.
     pub alarms: Vec<Alarm>,
+    /// Panels, placed on pages.
+    pub panels: Vec<Box<dyn Panel>>,
 }
