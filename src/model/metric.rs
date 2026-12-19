@@ -23,6 +23,8 @@ pub enum Agg {
     Max,
     /// One instance per value of this label.
     ByLabel(&'static str),
+    /// A histogram: the cumulative `_bucket{le}` counts, one vector per scrape.
+    Buckets,
 }
 
 /// The unit of a gauge, or of a counter's rate.
@@ -112,6 +114,15 @@ impl Metric {
     pub const fn by_label(self, key: &'static str) -> Metric {
         Metric {
             agg: Agg::ByLabel(key),
+            ..self
+        }
+    }
+
+    /// Reads a histogram's cumulative buckets; the id is the `_bucket` series
+    /// name and `unit` the unit of its bounds.
+    pub const fn buckets(self) -> Metric {
+        Metric {
+            agg: Agg::Buckets,
             ..self
         }
     }

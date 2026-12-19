@@ -1,5 +1,6 @@
 //! Flare: its metrics, the `/metrics` scanner, the HTTP source, derived
-//! figures, the ledger, and the header status.
+//! figures, the Overview ledger and plots, the Server page, and the header
+//! status.
 
 pub mod derived;
 pub mod fetch;
@@ -7,6 +8,7 @@ pub mod ledger;
 pub mod metrics;
 pub mod panels;
 pub mod prom;
+pub mod server;
 pub mod source;
 
 use std::time::Duration;
@@ -37,7 +39,10 @@ pub fn feature_with(source: Box<dyn Source>) -> Feature {
         sources: vec![source],
         derived: derived::derived(),
         alarms: Vec::new(),
-        panels: panels::panels(),
+        panels: panels::panels()
+            .into_iter()
+            .chain(server::panels())
+            .collect(),
     }
 }
 

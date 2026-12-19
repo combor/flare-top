@@ -1,0 +1,29 @@
+---
+source: tests/render.rs
+assertion_line: 758
+expression: "snapshot::to_text(&render(&server_page(&[\"--demo\"]), 80, 24))"
+---
+ flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo
+ ← →  Overview   GPU   Server
+╭ REQUESTS ────────────────────────────────────────────────────────────────────╮
+│ SLOTS ████░░░░░░░░░░░░ 2 / 8 active   QUEUED 0   PARKED 0 (0 swapped)        │
+│ ADMITTED 1380   COMPLETE 1369   GENERATED 6.78k tok last minute              │
+│ IN 60 s   FAILED 0 (2 since start)   CANCELLED 1 (8 since start)             │
+│ REJECTED IN 60 s   generation capacity 0   http slots 0   request queue 1    │
+│ FINISHED stop 1232 · length 136   BY API chat 1337 · completions 37          │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ LATENCY  p50 / p95 · 60 s ───────────╮╭ ENGINE BUSY  77% ────────── peak 90% ╮
+│ FIRST TOKEN    313 ms / 500 ms       ││                                      │
+│ INTER-TOKEN   25.6 ms / 37.2 ms      ││ ⢀⣀⡠⠤⠔⠒⠒⠤⠤⣀⣀  ⢀⣀⡠⠤⠔⠒⠒⠤⢄⣀⣀  ⢀⣀⡠⠤⠔⠒⠒⠤⢄⣀⣀│
+│ PER TOKEN     24.7 ms / 29.5 ms      ││⠉⠁          ⠉⠉⠁          ⠉⠉⠁          │
+│ END TO END     6.15 s / 9.62 s       ││                                      │
+│ QUEUE         3.46 ms / 10.0 ms      ││                                      │
+│                                      ││                                      │
+│                                      ││ STEP 18.5 ms   STEPS 41.5/s          │
+╰──────────────────────────────────────╯╰ −120s ────────────────────────── now ╯
+╭ KV CACHE  33% in use ────────────────────────────────────────────────────────╮
+│ █████████████████████████▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│ IN USE 172k tok   CACHED 98.3k tok (128 pinned · 640 idle pages)             │
+│ GPU 484 / 2048 pages free   RAM 1500 / 2048 pages free   PAGE 128 tok        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ←→ page   q quit                                                   every 1.0 s

@@ -328,7 +328,7 @@ mod tests {
             let mut batch = Batch::default();
             source.poll(&mut batch).expect("a poll");
             fans.push(value(&batch, &metrics::FAN, 1));
-            let (_, facts, _) = batch.into_parts();
+            let facts = batch.into_parts().facts;
             proc_facts += facts
                 .iter()
                 .filter(|(t, _)| *t == std::any::TypeId::of::<GpuProcs>())

@@ -6,6 +6,10 @@
 //! than the gap limit also restarts the baselines, so no rate averages across
 //! a hole. Figures keep their last values through a short outage and read as
 //! unknown after the gap limit.
+//!
+//! Counters also keep their raw totals for the last minute, for changes over
+//! that minute ("3 rejected in 60 s"), and histograms keep their cumulative
+//! buckets for the same minute, for quantiles.
 
 use std::{
     any::{Any, TypeId},
@@ -15,7 +19,7 @@ use std::{
 
 use super::{
     alarm::Alarm,
-    batch::{Reading, SourceEvent},
+    batch::{Histogram, Parts, Reading, SourceEvent},
     derived::{Derived, Window},
     metric::{Agg, Instance, Kind, Metric},
     series::Series,
@@ -25,6 +29,10 @@ use super::{
 /// The rate window is `max(2 s, 2 x interval)`; the baseline is the oldest
 /// sample within 1.25 times that of the newest.
 const WINDOW_SLACK: f64 = 1.25;
+
+/// How far back `recent` changes and quantiles look (longer only when the
+/// rate window is).
+pub const RECENT: Duration = Duration::from_secs(60);
 
 /// A source's state as the store last saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,10 +66,18 @@ struct Entry {
     value: Option<f64>,
     /// The latest gauge value or raw counter total.
     total: Option<f64>,
-    /// Counters: raw totals within the baseline window.
+    /// Counters: raw totals of the last `RECENT` (or rate window, if longer).
     raw: VecDeque<(Instant, f64)>,
     /// The source poll that last carried this entry.
     seq: u64,
+}
+
+struct Hist {
+    source: &'static str,
+    seq: u64,
+    bounds: Vec<f64>,
+    /// Cumulative counts of the last `RECENT`, oldest first.
+    samples: VecDeque<(Instant, Vec<f64>)>,
 }
 
 #[derive(Default)]
@@ -83,9 +99,14 @@ struct AlarmState {
 /// Every figure, rate, fact and source health.
 pub struct Store {
     window: Duration,
+    recent: Duration,
     gap: Duration,
-    now: Instant,
+    /// The latest time an event or `advance` brought; `None` before the first.
+    /// Never read from the wall clock, so samples stamped before the store
+    /// was made (the demo's history) are as fresh as their timestamps say.
+    now: Option<Instant>,
     entries: HashMap<(&'static str, Instance), Entry>,
+    hists: HashMap<&'static str, Hist>,
     seen: HashSet<&'static str>,
     facts: HashMap<TypeId, Box<dyn Any + Send>>,
     sources: HashMap<&'static str, SourceState>,
@@ -97,11 +118,14 @@ pub struct Store {
 impl Store {
     /// A store for sources polled every `interval`, with these derived figures and alarms.
     pub fn new(interval: Duration, derived: Vec<Derived>, alarms: Vec<Alarm>) -> Store {
+        let window = (interval * 2).max(Duration::from_secs(2));
         Store {
-            window: (interval * 2).max(Duration::from_secs(2)),
+            window,
+            recent: RECENT.max(window.mul_f64(WINDOW_SLACK)),
             gap: (interval * 5).max(Duration::from_secs(10)),
-            now: Instant::now(),
+            now: None,
             entries: HashMap::new(),
+            hists: HashMap::new(),
             seen: HashSet::new(),
             facts: HashMap::new(),
             sources: HashMap::new(),
@@ -120,7 +144,7 @@ impl Store {
             latency,
             result,
         } = event;
-        self.now = self.now.max(at);
+        self.now = Some(self.now.map_or(at, |n| n.max(at)));
         let state = self.sources.entry(source).or_default();
         let batch = match result {
             Err(error) => {
@@ -138,7 +162,12 @@ impl Store {
             }
             Ok(batch) => batch,
         };
-        let (readings, facts, boot) = batch.into_parts();
+        let Parts {
+            readings,
+            histograms,
+            facts,
+            boot,
+        } = batch.into_parts();
 
         let quiet = state
             .last_ok
@@ -165,6 +194,10 @@ impl Store {
             ids.insert(reading.metric.id);
             self.apply(source, seq, at, reading);
         }
+        for histogram in histograms {
+            ids.insert(histogram.metric.id);
+            self.apply_histogram(source, seq, at, histogram);
+        }
         for (type_id, fact) in facts {
             self.facts.insert(type_id, fact);
         }
@@ -175,14 +208,12 @@ impl Store {
     /// Moves the store's clock; figures from sources silent longer than the
     /// gap limit read as unknown, and their series end with a gap.
     pub fn advance(&mut self, now: Instant) {
-        self.now = self.now.max(now);
+        let now = self.now.map_or(now, |n| n.max(now));
+        self.now = Some(now);
         let quiet: Vec<&'static str> = self
             .sources
             .iter()
-            .filter(|(_, s)| {
-                s.last_ok
-                    .is_some_and(|t| self.now.saturating_duration_since(t) > self.gap)
-            })
+            .filter(|(_, s)| !self.fresh(s.last_ok) && s.last_ok.is_some())
             .map(|(name, _)| *name)
             .collect();
         for source in quiet {
@@ -191,9 +222,10 @@ impl Store {
         self.update_alarms();
     }
 
-    /// The store's clock.
+    /// The store's clock: the latest event or `advance`, or the wall clock
+    /// before there was any.
     pub fn now(&self) -> Instant {
-        self.now
+        self.now.unwrap_or_else(Instant::now)
     }
 
     /// Whether the metric was ever seen in this run.
@@ -214,7 +246,43 @@ impl Store {
 
     /// The latest gauge value or raw counter total (ledger lines), under the same rules as `latest`.
     pub fn total(&self, metric: &Metric) -> Option<f64> {
-        self.current(metric, &Instance::Whole).and_then(|e| e.total)
+        self.total_at(metric, &Instance::Whole)
+    }
+
+    /// `total` for one instance.
+    pub fn total_at(&self, metric: &Metric, instance: &Instance) -> Option<f64> {
+        self.current(metric, instance).and_then(|e| e.total)
+    }
+
+    /// A counter's change over the last `RECENT`; `None` until two samples
+    /// span some time, and after a restart until they do again.
+    pub fn recent(&self, metric: &Metric) -> Option<f64> {
+        self.recent_at(metric, &Instance::Whole)
+    }
+
+    /// `recent` for one instance.
+    pub fn recent_at(&self, metric: &Metric, instance: &Instance) -> Option<f64> {
+        let entry = self.current(metric, instance)?;
+        let &(newest, last) = entry.raw.back()?;
+        let (start, first) = baseline(&entry.raw, self.recent)?;
+        (start < newest).then_some(last - first)
+    }
+
+    /// The `q` quantile (0 to 1) of a histogram's observations over the last
+    /// `RECENT`, in the unit of its bounds; `None` without observations.
+    pub fn quantile(&self, metric: &Metric, q: f64) -> Option<f64> {
+        let (bounds, delta) = self.bucket_delta(metric)?;
+        bucket_quantile(bounds, &delta, q)
+    }
+
+    /// How many observations a histogram gained over the last `RECENT`.
+    pub fn observations(&self, metric: &Metric) -> Option<f64> {
+        self.bucket_delta(metric)?.1.last().copied()
+    }
+
+    /// How far back `recent` and `quantile` look.
+    pub fn recent_window(&self) -> Duration {
+        self.recent
     }
 
     /// The history of a metric's values or rates.
@@ -269,7 +337,7 @@ impl Store {
     pub fn age(&self, metric: &Metric) -> Option<Duration> {
         let entry = self.entries.get(&(metric.id, Instance::Whole))?;
         let last_ok = self.sources.get(entry.source)?.last_ok?;
-        Some(self.now.saturating_duration_since(last_ok))
+        Some(self.now?.saturating_duration_since(last_ok))
     }
 
     /// Drops all history (`r`); rates keep their baselines.
@@ -287,17 +355,27 @@ impl Store {
     fn current(&self, metric: &Metric, instance: &Instance) -> Option<&Entry> {
         let entry = self.entries.get(&(metric.id, instance.clone()))?;
         let state = self.sources.get(entry.source)?;
-        let fresh = state
-            .last_ok
-            .is_some_and(|t| self.now.saturating_duration_since(t) <= self.gap);
-        (entry.seq == state.seq && fresh).then_some(entry)
+        (entry.seq == state.seq && self.fresh(state.last_ok)).then_some(entry)
     }
 
     /// Raw counter change over the rate window, for derived figures.
     pub(crate) fn delta(&self, metric: &Metric) -> Option<f64> {
         let entry = self.current(metric, &Instance::Whole)?;
-        let (&(_, first), &(_, last)) = (entry.raw.front()?, entry.raw.back()?);
-        (entry.raw.len() >= 2).then_some(last - first)
+        let &(newest, last) = entry.raw.back()?;
+        let (start, first) = baseline(&entry.raw, self.window.mul_f64(WINDOW_SLACK))?;
+        (start < newest).then_some(last - first)
+    }
+
+    /// The bounds of a fresh histogram and its bucket changes over the window.
+    fn bucket_delta(&self, metric: &Metric) -> Option<(&[f64], Vec<f64>)> {
+        let hist = self.hists.get(metric.id)?;
+        let state = self.sources.get(hist.source)?;
+        if hist.seq != state.seq || !self.fresh(state.last_ok) || hist.samples.len() < 2 {
+            return None;
+        }
+        let ((_, first), (_, last)) = (hist.samples.front()?, hist.samples.back()?);
+        let delta = last.iter().zip(first).map(|(l, f)| l - f).collect();
+        Some((&hist.bounds, delta))
     }
 
     fn counter_went_back(&self, source: &str, readings: &[Reading]) -> bool {
@@ -316,6 +394,9 @@ impl Store {
             entry.raw.clear();
             entry.series.gap(at);
         }
+        for hist in self.hists.values_mut().filter(|h| h.source == source) {
+            hist.samples.clear();
+        }
     }
 
     fn gap_source(&mut self, source: &str, at: Instant) {
@@ -328,6 +409,7 @@ impl Store {
         let metric = reading.metric;
         self.seen.insert(metric.id);
         let window = self.window.mul_f64(WINDOW_SLACK);
+        let keep = self.recent;
         let entry = self
             .entries
             .entry((metric.id, reading.instance.clone()))
@@ -357,20 +439,58 @@ impl Store {
                     while entry
                         .raw
                         .front()
-                        .is_some_and(|&(t, _)| at.saturating_duration_since(t) > window)
+                        .is_some_and(|&(t, _)| at.saturating_duration_since(t) > keep)
                     {
                         entry.raw.pop_front();
                     }
-                    let &(t0, first) = entry.raw.front()?;
+                    let (t0, first) = baseline(&entry.raw, window)?;
                     let seconds = at.saturating_duration_since(t0).as_secs_f64();
-                    (entry.raw.len() >= 2 && seconds > 0.0)
-                        .then(|| ((total - first) / seconds).max(0.0))
+                    (seconds > 0.0).then(|| ((total - first) / seconds).max(0.0))
                 });
                 entry.value = rate;
                 entry.total = value;
             }
         }
         entry.series.push(at, entry.value.unwrap_or(f64::NAN));
+    }
+
+    fn apply_histogram(
+        &mut self,
+        source: &'static str,
+        seq: u64,
+        at: Instant,
+        histogram: Histogram,
+    ) {
+        let Histogram {
+            metric,
+            bounds,
+            counts,
+        } = histogram;
+        self.seen.insert(metric.id);
+        let keep = self.recent;
+        let hist = self.hists.entry(metric.id).or_insert_with(|| Hist {
+            source,
+            seq,
+            bounds: bounds.clone(),
+            samples: VecDeque::new(),
+        });
+        hist.seq = seq;
+        let went_back = hist.samples.back().is_some_and(|(_, last)| {
+            last.len() != counts.len() || last.iter().zip(&counts).any(|(old, new)| new < old)
+        });
+        if went_back || hist.bounds != bounds {
+            // A reset histogram, or new buckets: start the window again.
+            hist.samples.clear();
+            hist.bounds = bounds;
+        }
+        hist.samples.push_back((at, counts));
+        while hist
+            .samples
+            .front()
+            .is_some_and(|(t, _)| at.saturating_duration_since(*t) > keep)
+        {
+            hist.samples.pop_front();
+        }
     }
 
     fn update_derived(
@@ -397,8 +517,18 @@ impl Store {
         }
     }
 
+    /// Whether a source last answered within the gap limit.
+    fn fresh(&self, last_ok: Option<Instant>) -> bool {
+        match (self.now, last_ok) {
+            (Some(now), Some(t)) => now.saturating_duration_since(t) <= self.gap,
+            _ => false,
+        }
+    }
+
     fn update_alarms(&mut self) {
-        let now = self.now;
+        let Some(now) = self.now else {
+            return;
+        };
         let mut hits = Vec::new();
         for (index, alarm) in self.alarms.iter().enumerate() {
             let mut instances: Vec<Instance> = self.instances(alarm.over).cloned().collect();
@@ -431,6 +561,41 @@ impl Store {
             }
         }
     }
+}
+
+/// The oldest sample within `window` of the newest one.
+fn baseline(raw: &VecDeque<(Instant, f64)>, window: Duration) -> Option<(Instant, f64)> {
+    let &(newest, _) = raw.back()?;
+    let start = raw.partition_point(|&(t, _)| newest.saturating_duration_since(t) > window);
+    raw.get(start).copied()
+}
+
+/// Prometheus' `histogram_quantile` over bucket changes: the first bucket whose
+/// cumulative change reaches `q` of the total, interpolated linearly between
+/// its lower bound (0 for the first bucket) and its upper bound. A quantile in
+/// the `+Inf` bucket reads as the highest finite bound. `None` without
+/// observations, or when the counts are not cumulative.
+pub fn bucket_quantile(bounds: &[f64], delta: &[f64], q: f64) -> Option<f64> {
+    let total = *delta.last()?;
+    let cumulative = delta.first().is_some_and(|&d| d >= 0.0) && delta.is_sorted();
+    if bounds.len() != delta.len() || total <= 0.0 || !cumulative {
+        return None;
+    }
+    let rank = q.clamp(0.0, 1.0) * total;
+    let i = delta.iter().position(|&count| count >= rank)?;
+    let (lower, below) = match i.checked_sub(1) {
+        Some(prev) => (bounds[prev], delta[prev]),
+        None => (0.0, 0.0),
+    };
+    let upper = bounds[i];
+    if upper.is_infinite() {
+        return (i > 0).then_some(lower);
+    }
+    let inside = delta[i] - below;
+    if inside <= 0.0 {
+        return Some(upper);
+    }
+    Some(lower + (upper - lower) * (rank - below) / inside)
 }
 
 #[cfg(test)]
@@ -666,5 +831,127 @@ mod tests {
         assert!(store.active("level high", &Instance::Whole), "held");
         store.ingest(ok(t0 + secs(7), 1, &[(&LEVEL, 1.0)]));
         assert!(!store.active("level high", &Instance::Whole));
+    }
+
+    const LATENCY: Metric =
+        Metric::counter("test_latency_seconds_bucket", "LATENCY", Unit::Seconds).buckets();
+    const BOUNDS: [f64; 4] = [0.1, 0.5, 1.0, f64::INFINITY];
+
+    fn histogram(at: Instant, counts: [f64; 4]) -> SourceEvent {
+        let mut batch = Batch::default();
+        batch.boot_id(1);
+        batch.histogram(&LATENCY, BOUNDS.to_vec(), counts.to_vec());
+        SourceEvent {
+            source: "test",
+            at,
+            latency: Duration::from_millis(4),
+            result: Ok(batch),
+        }
+    }
+
+    #[test]
+    fn bucket_quantiles_interpolate_within_a_bucket() {
+        let bounds = BOUNDS;
+        // 10 observations: 4 below 0.1, 4 in (0.1, 0.5], 2 in (0.5, 1].
+        let delta = [4.0, 8.0, 10.0, 10.0];
+        let q = |q| bucket_quantile(&bounds, &delta, q);
+        assert_eq!(q(0.2), Some(0.05));
+        assert_eq!(q(0.5), Some(0.1 + 0.4 * 0.25));
+        assert_eq!(q(0.9), Some(0.75));
+        assert_eq!(q(1.0), Some(1.0));
+        let tail = [0.0, 0.0, 1.0, 4.0];
+        assert_eq!(
+            bucket_quantile(&bounds, &tail, 0.95),
+            Some(1.0),
+            "+Inf reads as the highest finite bound"
+        );
+        assert_eq!(
+            bucket_quantile(&bounds, &[0.0; 4], 0.5),
+            None,
+            "no observations"
+        );
+        assert_eq!(
+            bucket_quantile(&bounds, &[3.0, 2.0, 4.0, 4.0], 0.5),
+            None,
+            "not cumulative"
+        );
+    }
+
+    #[test]
+    fn quantiles_cover_the_last_minute_and_restart_with_the_histogram() {
+        let mut store = store();
+        let t0 = Instant::now();
+        store.ingest(histogram(t0, [100.0, 100.0, 100.0, 100.0]));
+        assert_eq!(
+            store.quantile(&LATENCY, 0.5),
+            None,
+            "one scrape has no window"
+        );
+        assert!(store.has(&LATENCY));
+        store.ingest(histogram(t0 + secs(1), [100.0, 104.0, 104.0, 104.0]));
+        assert_eq!(store.observations(&LATENCY), Some(4.0));
+        let near = |v: Option<f64>, want: f64| v.is_some_and(|v| (v - want).abs() < 1e-9);
+        assert!(near(store.quantile(&LATENCY, 0.5), 0.3));
+        // A minute of polls later the first two scrapes have left the window.
+        for s in 2..62 {
+            store.ingest(histogram(t0 + secs(s), [100.0, 104.0, 104.0, 104.0]));
+        }
+        store.ingest(histogram(t0 + secs(62), [100.0, 104.0, 106.0, 106.0]));
+        assert_eq!(store.observations(&LATENCY), Some(2.0));
+        assert!(near(store.quantile(&LATENCY, 0.5), 0.75));
+        // A reset histogram starts the window again.
+        store.ingest(histogram(t0 + secs(63), [1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(store.observations(&LATENCY), None);
+        store.ingest(failed(t0 + secs(64)));
+        store.advance(t0 + secs(80));
+        assert_eq!(
+            store.quantile(&LATENCY, 0.5),
+            None,
+            "silent past the gap limit"
+        );
+    }
+
+    #[test]
+    fn recent_changes_span_a_minute_and_rates_their_window() {
+        let mut store = store();
+        let t0 = Instant::now();
+        for s in 0..=90 {
+            store.ingest(ok(t0 + secs(s), 1, &[(&TOKENS, s as f64 * 10.0)]));
+        }
+        assert_eq!(
+            store.latest(&TOKENS),
+            Some(10.0),
+            "the rate keeps its window"
+        );
+        assert_eq!(store.recent(&TOKENS), Some(600.0), "the last 60 s");
+        assert_eq!(store.total(&TOKENS), Some(900.0));
+        store.ingest(ok(t0 + secs(91), 2, &[(&TOKENS, 5.0)]));
+        assert_eq!(
+            store.recent(&TOKENS),
+            None,
+            "a restart starts the minute again"
+        );
+    }
+
+    #[test]
+    fn samples_from_before_the_store_was_made_are_fresh() {
+        // The demo backfills two minutes of history that ends before the store's first draw.
+        let Some(t0) = Instant::now().checked_sub(secs(100)) else {
+            return;
+        };
+        let mut store = store();
+        for s in 0..3 {
+            let v = s as f64;
+            store.ingest(ok(
+                t0 + secs(s),
+                1,
+                &[(&TOKENS, v * 10.0), (&ROUNDS, v * 5.0)],
+            ));
+        }
+        assert_eq!(store.latest(&BOTH), Some(2.0), "derived while backfilling");
+        let last = store.series(&BOTH).and_then(|s| s.last()).map(|(_, v)| v);
+        assert_eq!(last, Some(2.0), "and plotted, not a gap");
+        store.advance(Instant::now());
+        assert_eq!(store.latest(&BOTH), None, "stale once the clock catches up");
     }
 }

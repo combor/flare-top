@@ -36,9 +36,96 @@ flare_host_cache_memory_records 42
 flare_host_cache_disk_records 118
 flare_host_cache_bytes_out_total 13314398618
 flare_host_cache_bytes_in_total 10522669875
-# Series flare-top does not read, and awkward lines it must survive.
+flare_host_cache_lookups_total 520
+flare_host_cache_memory_bytes 13314398618
+flare_host_cache_disk_bytes 126701535232
+flare_host_cache_store_failed_total 0
+flare_host_cache_fetch_failed_total 1
+# Requests (the v0.7.7 set).
+flare_parked_requests 2
+flare_swapped_requests 1
+flare_retiring_request_slots 0
+# TYPE flare_admission_rejections_total counter
+flare_admission_rejections_total{reason="http_slots"} 0
+flare_admission_rejections_total{reason="generation_capacity"} 1
+flare_admission_rejections_total{reason="request_queue"} 2
+flare_requests_admitted_total 1340
+flare_requests_cancelled_total 5
+flare_preemptions_total 3
+flare_requests_finished_total{finish_reason="stop"} 1200
+flare_requests_finished_total{finish_reason="length"} 125
+flare_requests_finished_total{finish_reason="tool_calls"} 0
+flare_http_inflight_requests 1
+flare_http_request_capacity 64
 flare_http_requests_total{api="chat"} 1200
 flare_http_requests_total{api="say \"}\" twice\\n"} 3
-flare_graph_launches_total{kind="decode"} 5 1766160000000
+flare_generated_tokens_last_minute 7740
+flare_first_response_samples 41
+# Latency histograms, buckets out of order on purpose.
+# TYPE flare_time_to_first_token_seconds histogram
+flare_time_to_first_token_seconds_bucket{le="0.1"} 10
+flare_time_to_first_token_seconds_bucket{le="0.5"} 900
+flare_time_to_first_token_seconds_bucket{le="+Inf"} 1325
+flare_time_to_first_token_seconds_bucket{le="1"} 1300
+flare_time_to_first_token_seconds_sum 520.5
+flare_time_to_first_token_seconds_count 1325
+flare_inter_token_latency_seconds_bucket{le="0.02"} 1000
+flare_inter_token_latency_seconds_bucket{le="0.03"} 300000
+flare_inter_token_latency_seconds_bucket{le="+Inf"} 320000
+flare_time_per_output_token_seconds_bucket{le="0.02"} 200
+flare_time_per_output_token_seconds_bucket{le="0.03"} 1300
+flare_time_per_output_token_seconds_bucket{le="+Inf"} 1325
+flare_request_e2e_seconds_bucket{le="5"} 400
+flare_request_e2e_seconds_bucket{le="10"} 1300
+flare_request_e2e_seconds_bucket{le="+Inf"} 1325
+flare_request_queue_seconds_bucket{le="0.005"} 1200
+flare_request_queue_seconds_bucket{le="0.25"} 1320
+flare_request_queue_seconds_bucket{le="+Inf"} 1325
+# Engine.
+flare_scheduler_execution_nanoseconds_total{reason="ordinary"} 120000000000
+flare_scheduler_execution_nanoseconds_total{reason="discovery"} 3000000000
+flare_scheduler_executions_total{reason="ordinary"} 5000
+flare_scheduler_executions_total{reason="discovery"} 100
+# KV pages.
+flare_request_kv_pages 1240
+flare_reserved_kv_pages 40
+flare_total_kv_pages 4096
+flare_cached_kv_pages_pinned 128
+flare_cached_kv_pages_idle 640
+flare_device_kv_pages 2048
+flare_free_device_kv_pages 548
+flare_host_kv_pages 2048
+flare_free_host_kv_pages 1500
+flare_kv_page_tokens 128
 flare_kv_cache_usage_ratio NaN
+flare_cache_lookups_total 4000
+flare_cache_hits_total 2400
+# Offload, per channel and rank.
+flare_async_transfer_bytes_host_to_dev_total{channel="kv",rank="0"} 3000000000
+flare_async_transfer_bytes_host_to_dev_total{channel="weights",rank="0"} 1000000000
+flare_async_transfer_bytes_disk_to_host_total{channel="kv",rank="0"} 0
+flare_async_transfer_bytes_disk_to_dev_total{channel="weights",rank="0"} 500000000
+flare_async_transfer_device_pool_bytes{channel="kv",rank="0"} 2147483648
+flare_async_transfer_host_pool_bytes{channel="kv",rank="0"} 34359738368
+flare_async_transfer_submitted_cmds_total{channel="kv",rank="0"} 9000
+flare_async_transfer_completed_cmds_total{channel="kv",rank="0"} 8990
+flare_async_transfer_rejected_cmds_total{channel="kv",rank="0"} 0
+flare_async_transfer_canceled_cmds_total{channel="kv",rank="0"} 10
+flare_async_transfer_last_error{channel="kv",rank="0"} 0
+flare_async_transfer_last_error{channel="weights",rank="0"} 5
+# Engram.
+flare_engram_row_cache_hits_total 900
+flare_engram_row_cache_misses_total 100
+flare_engram_row_cache_bytes 12884901888
+flare_engram_row_cache_resident_rows 1200000
+flare_engram_row_cache_capacity_rows 2000000
+flare_engram_disk_bytes_total 40960
+flare_engram_gather_outcomes_total{outcome="cache"} 9
+flare_engram_gather_outcomes_total{outcome="ram"} 3
+# The Flare process.
+process_cpu_seconds_total 1234.5
+process_resident_memory_bytes 13314398618
+process_open_fds 312
+# Series flare-top does not read, and awkward lines it must survive.
+flare_graph_launches_total{kind="decode"} 5 1766160000000
 flare_speculative_rounds_total{batch="4",width="16",} 25

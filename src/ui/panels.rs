@@ -22,19 +22,43 @@ use super::{
     widgets::plot,
 };
 
-/// One `LABEL value` item; an empty label prints the value alone.
+/// One `LABEL value` item, optionally followed by a muted note. An empty
+/// label prints the value alone; an empty value prints the label alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     /// Uppercase label.
     pub label: &'static str,
     /// The value with its unit.
     pub value: String,
+    /// Context in the label style after the value (`(2 since start)`).
+    pub note: Option<String>,
 }
 
 impl Item {
     /// An item.
     pub fn new(label: &'static str, value: String) -> Item {
-        Item { label, value }
+        Item {
+            label,
+            value,
+            note: None,
+        }
+    }
+
+    /// An item with a muted note after its value.
+    pub fn noted(label: &'static str, value: String, note: String) -> Item {
+        Item {
+            label,
+            value,
+            note: Some(note),
+        }
+    }
+
+    fn width(&self) -> usize {
+        let part = |s: &str| Line::raw(s).width();
+        part(self.label)
+            + usize::from(!self.label.is_empty() && !self.value.is_empty())
+            + part(&self.value)
+            + self.note.as_deref().map_or(0, |n| 1 + part(n))
     }
 }
 
@@ -47,9 +71,7 @@ pub fn items_line(items: &[Item], label: Style, value: Style, width: usize) -> L
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
     for (i, item) in items.iter().enumerate() {
-        let text = Line::raw(item.label).width()
-            + usize::from(!item.label.is_empty())
-            + Line::raw(&item.value).width();
+        let text = item.width();
         let gap = if i == 0 { 0 } else { ITEM_GAP.len() };
         if used + gap + text > width {
             break;
@@ -57,10 +79,15 @@ pub fn items_line(items: &[Item], label: Style, value: Style, width: usize) -> L
         if i > 0 {
             spans.push(Span::raw(ITEM_GAP));
         }
-        if !item.label.is_empty() {
-            spans.push(Span::styled(format!("{} ", item.label), label));
+        match (item.label.is_empty(), item.value.is_empty()) {
+            (true, _) => {}
+            (false, true) => spans.push(Span::styled(item.label, label)),
+            (false, false) => spans.push(Span::styled(format!("{} ", item.label), label)),
         }
         spans.push(Span::styled(item.value.clone(), value));
+        if let Some(note) = &item.note {
+            spans.push(Span::styled(format!(" {note}"), label));
+        }
         used += gap + text;
     }
     Line::from(spans)
@@ -78,7 +105,8 @@ pub struct PlotSeries {
 }
 
 /// A braille plot of one or two metrics over the last 120 s, titled with
-/// their live values. A single series shows its peak top right.
+/// their live values. A single series shows its peak top right. Optional
+/// footer lines under the plot carry the panel's other figures.
 pub struct PlotPanel {
     id: &'static str,
     series: Vec<PlotSeries>,
@@ -87,6 +115,15 @@ pub struct PlotPanel {
     floor: f64,
     format: fn(f64) -> String,
     selected_gpu: bool,
+    prefix: Option<&'static str>,
+    footer: Option<Footer>,
+}
+
+/// Lines of items under a plot: what to show, and how many rows.
+#[derive(Clone, Copy)]
+struct Footer {
+    lines: fn(&Store) -> Vec<Vec<Item>>,
+    rows: u16,
 }
 
 impl PlotPanel {
@@ -101,7 +138,21 @@ impl PlotPanel {
             floor: 1.0,
             format: fmt::sig3,
             selected_gpu: false,
+            prefix: None,
+            footer: None,
         }
+    }
+
+    /// Starts the title with `prefix` (`HOST CACHE`), before the series.
+    pub fn title(mut self, prefix: &'static str) -> PlotPanel {
+        self.prefix = Some(prefix);
+        self
+    }
+
+    /// Adds `rows` lines of items from `lines` under the plot.
+    pub fn footer(mut self, lines: fn(&Store) -> Vec<Vec<Item>>, rows: u16) -> PlotPanel {
+        self.footer = Some(Footer { lines, rows });
+        self
     }
 
     /// Formats the values and the peak with `format` instead of three
@@ -141,9 +192,12 @@ impl PlotPanel {
         }
     }
 
-    fn title(&self, cx: &Cx<'_>) -> Line<'static> {
+    fn title_line(&self, cx: &Cx<'_>) -> Line<'static> {
         let bold = cx.theme.role(Role::Text).add_modifier(Modifier::BOLD);
         let mut spans = vec![Span::raw(" ")];
+        if let Some(prefix) = self.prefix {
+            spans.push(Span::styled(format!("{prefix}  "), bold));
+        }
         for (i, series) in self.series.iter().enumerate() {
             let label = if self.series.len() > 1 {
                 cx.theme.hue(series.hue).add_modifier(Modifier::BOLD)
@@ -154,7 +208,12 @@ impl PlotPanel {
                 spans.push(Span::styled(" / ", bold));
             }
             spans.push(Span::styled(series.metric.label, label));
-            spans.push(Span::styled(if i == 0 { "  " } else { " " }, bold));
+            let gap = if i == 0 && self.prefix.is_none() {
+                "  "
+            } else {
+                " "
+            };
+            spans.push(Span::styled(gap, bold));
             spans.push(Span::styled(self.value(cx, series), bold));
         }
         spans.push(Span::raw(" "));
@@ -176,7 +235,7 @@ impl Panel for PlotPanel {
     }
 
     fn rows(&self, _cx: &Cx<'_>) -> Rows {
-        Rows::Fill(7)
+        Rows::Fill(7 + self.footer.map_or(0, |f| f.rows))
     }
 
     fn render(&self, cx: &Cx<'_>, area: Rect, buf: &mut Buffer) {
@@ -197,14 +256,24 @@ impl Panel for PlotPanel {
             .iter()
             .filter_map(|b| plot::peak(b))
             .reduce(f64::max);
-        let mut frame = PanelFrame::new(self.title(cx)).time_axis();
+        let mut frame = PanelFrame::new(self.title_line(cx)).time_axis();
         if let (Some(peak), true) = (peak, self.series.len() == 1) {
             frame = frame.top_right(Line::styled(
                 format!(" peak {} ", (self.format)(peak)),
                 cx.theme.role(Role::Muted),
             ));
         }
-        let inner = frame.render(cx, area, buf);
+        let mut inner = frame.render(cx, area, buf);
+        if let Some(footer) = self.footer {
+            let rows = footer.rows.min(inner.height);
+            inner.height -= rows;
+            let (label, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
+            let lines = (footer.lines)(cx.store);
+            for (y, items) in (inner.bottom()..inner.bottom() + rows).zip(lines) {
+                let line = items_line(&items, label, value, usize::from(inner.width));
+                buf.set_line(inner.x, y, &line, inner.width);
+            }
+        }
         let lines: Vec<(&[plot::Bucket], Style)> = buckets
             .iter()
             .zip(&self.series)
@@ -216,16 +285,26 @@ impl Panel for PlotPanel {
     }
 
     fn summary(&self, cx: &Cx<'_>) -> Vec<Line<'static>> {
-        self.series
+        let (muted, text) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
+        let mut lines: Vec<Line<'static>> = self
+            .series
             .iter()
             .map(|s| {
-                let muted = cx.theme.role(Role::Muted);
                 Line::from(vec![
                     Span::styled(format!(" {} ", s.metric.label), muted),
-                    Span::styled(self.value(cx, s), cx.theme.role(Role::Text)),
+                    Span::styled(self.value(cx, s), text),
                 ])
             })
-            .collect()
+            .collect();
+        if let Some(footer) = self.footer {
+            lines.extend(
+                (footer.lines)(cx.store)
+                    .iter()
+                    .filter(|items| !items.is_empty())
+                    .map(|items| items_line(items, muted, text, usize::from(cx.width))),
+            );
+        }
+        lines
     }
 }
 

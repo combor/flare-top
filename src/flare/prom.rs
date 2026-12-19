@@ -10,6 +10,8 @@ use crate::model::{
 
 /// Instances kept per `ByLabel` metric; the rest are counted, not stored.
 pub const MAX_INSTANCES: usize = 64;
+/// Buckets a histogram may have; one with more is dropped as malformed.
+pub const MAX_BUCKETS: usize = 64;
 
 /// What one scan saw. Every non-comment line is exactly one of matched,
 /// unknown or malformed.
@@ -32,9 +34,17 @@ pub struct Scanner {
 
 enum Fold {
     One(f64),
-    Sum { total: f64, any: bool },
+    Sum {
+        total: f64,
+        any: bool,
+    },
     Max(Option<f64>),
     ByLabel(Vec<(Arc<str>, f64)>),
+    Buckets {
+        buckets: Vec<(f64, f64)>,
+        lines: usize,
+        broken: bool,
+    },
 }
 
 impl Scanner {
@@ -74,6 +84,11 @@ impl Scanner {
                     },
                     Agg::Max => Fold::Max(None),
                     Agg::ByLabel(_) => Fold::ByLabel(Vec::new()),
+                    Agg::Buckets => Fold::Buckets {
+                        buckets: Vec::new(),
+                        lines: 0,
+                        broken: false,
+                    },
                 }
             });
             let value = sample.value;
@@ -96,6 +111,24 @@ impl Scanner {
                         stats.over_cap += 1;
                     }
                 }
+                (
+                    Fold::Buckets {
+                        buckets,
+                        lines,
+                        broken,
+                    },
+                    _,
+                ) => {
+                    *lines += 1;
+                    let le = label_value(sample.labels, "le")
+                        .and_then(|le| le.trim().parse::<f64>().ok());
+                    match le {
+                        Some(le) if value.is_finite() && buckets.len() < MAX_BUCKETS => {
+                            buckets.push((le, value));
+                        }
+                        _ => *broken = true,
+                    }
+                }
                 _ => {}
             }
         }
@@ -115,11 +148,38 @@ impl Scanner {
                         out.push_at(metric, Instance::Label(label), value);
                     }
                 }
+                Some(Fold::Buckets {
+                    buckets,
+                    lines,
+                    broken,
+                }) => match cumulative(buckets, broken) {
+                    Some((bounds, counts)) => {
+                        out.histogram(metric, bounds, counts);
+                    }
+                    None => {
+                        stats.matched -= lines;
+                        stats.malformed += lines;
+                    }
+                },
                 None => {}
             }
         }
         stats
     }
+}
+
+/// Bounds and counts in `le` order, if they make a histogram: distinct bounds
+/// ending at `+Inf` and counts that never decrease.
+fn cumulative(mut buckets: Vec<(f64, f64)>, broken: bool) -> Option<(Vec<f64>, Vec<f64>)> {
+    if broken {
+        return None;
+    }
+    buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ends_at_inf = buckets.last().is_some_and(|(le, _)| *le == f64::INFINITY);
+    let ordered = buckets
+        .windows(2)
+        .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1);
+    (ends_at_inf && ordered).then(|| buckets.into_iter().unzip())
 }
 
 struct Sample<'a> {
@@ -253,13 +313,16 @@ mod tests {
         let (batch, stats) = scan(ALL, FIXTURE);
         for metric in ALL {
             assert!(
-                batch.value(metric).is_some(),
+                batch.carries(metric),
                 "{} is missing from the fixture",
                 metric.id
             );
         }
         assert_eq!(stats.malformed, 0);
-        assert_eq!(stats.unknown, 4);
+        assert_eq!(
+            stats.unknown, 3,
+            "one unread series and a histogram's _sum and _count"
+        );
         assert_eq!(stats.matched + stats.unknown, non_comment_lines(FIXTURE));
     }
 
@@ -393,6 +456,31 @@ mod tests {
             if let Ok(text) = std::str::from_utf8(&bytes) {
                 check(text);
             }
+        }
+    }
+
+    #[test]
+    fn histograms_fold_into_cumulative_buckets() {
+        const H: Metric = Metric::counter("h_bucket", "H", Unit::Seconds).buckets();
+        let text = "h_bucket{le=\"0.5\"} 3\nh_bucket{le=\"+Inf\"} 7\nh_bucket{le=\"0.001\"} 1\nh_sum 2.5\nh_count 7";
+        let (batch, stats) = scan(&[&H], text);
+        let [h] = batch.histograms() else {
+            panic!("one histogram");
+        };
+        assert_eq!(h.bounds, [0.001, 0.5, f64::INFINITY]);
+        assert_eq!(h.counts, [1.0, 3.0, 7.0]);
+        assert_eq!((stats.matched, stats.unknown), (3, 2));
+
+        for broken in [
+            "h_bucket{le=\"0.5\"} 3\nh_bucket{le=\"1\"} 2\nh_bucket{le=\"+Inf\"} 7",
+            "h_bucket{le=\"0.5\"} 3\nh_bucket{le=\"1\"} 4",
+            "h_bucket{le=\"x\"} 3\nh_bucket{le=\"+Inf\"} 4",
+            "h_bucket{le=\"1\"} 3\nh_bucket{le=\"1\"} 3\nh_bucket{le=\"+Inf\"} 4",
+        ] {
+            let (batch, stats) = scan(&[&H], broken);
+            assert!(batch.histograms().is_empty(), "{broken:?}");
+            assert_eq!(stats.matched, 0, "{broken:?}");
+            assert_eq!(stats.malformed, non_comment_lines(broken), "{broken:?}");
         }
     }
 }

@@ -4,7 +4,7 @@ assertion_line: 137
 expression: "snapshot::to_text(&render(&demo_app(Depth::Mono, Look::Terminal), 80, 24))"
 ---
  flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo
- ← →  Overview   GPU
+ ← →  Overview   GPU   Server
 ╭ PREFILL  65.0 tok/s ───── peak 16.0k ╮╭ GENERATION  112 tok/s ───── peak 150 ╮
 │         ⢀        ⢀        ⢀         ⡀││              ⣀        ⣀              │
 │⡆        ⣿        ⣿        ⣿        ⢸⡇││⡠⠤⡰⠉⠒⠉⠣⠔⢄⢀⢄⡠⠒⠊⠈⠒⠒⢆⡠⢄⡔⠒⠜ ⠑⠙⢄⡠⡀⡠⠤⠎⠉⠊⠉⠢⠢⡄│

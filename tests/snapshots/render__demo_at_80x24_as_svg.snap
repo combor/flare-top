@@ -13,6 +13,7 @@ expression: "snapshot::to_svg(&render(&demo_app(Depth::TrueColor, Look::Terminal
 <rect x="42.0" y="18.0" width="84.0" height="18.0" fill="#54D6DF"/>
 <text x="42.0" y="31.5" fill="#0D121C" font-weight="bold" xml:space="preserve"> Overview </text>
 <text x="134.4" y="31.5" fill="#7E92A6" xml:space="preserve"> GPU </text>
+<text x="184.8" y="31.5" fill="#7E92A6" xml:space="preserve"> Server </text>
 <text x="0.0" y="49.5" fill="#7E92A6" xml:space="preserve">╭ </text>
 <text x="16.8" y="49.5" fill="#7E92A6" font-weight="bold" xml:space="preserve">PREFILL  65.0 tok/s</text>
 <text x="176.4" y="49.5" fill="#7E92A6" xml:space="preserve"> ───── peak 16.0k ╮╭ </text>

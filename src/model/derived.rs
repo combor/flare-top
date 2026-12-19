@@ -38,6 +38,11 @@ impl<'a> Window<'a> {
         self.store.latest(metric)
     }
 
+    /// A histogram's `q` quantile over the last minute.
+    pub fn quantile(&self, buckets: &Metric, q: f64) -> Option<f64> {
+        self.store.quantile(buckets, q)
+    }
+
     /// `delta(num) / delta(den)`; `None` while the denominator did not move.
     pub fn ratio(&self, num: &Metric, den: &Metric) -> Option<f64> {
         let den = self.delta(den)?;

@@ -24,12 +24,33 @@ pub struct Reading {
 /// A fact as stored: its type and the value.
 pub(crate) type Fact = (TypeId, Box<dyn Any + Send>);
 
-/// The readings, facts and boot id of one poll.
+/// One scrape of a histogram: cumulative counts per upper bound, ending with
+/// the `+Inf` bucket.
+#[derive(Clone, Debug)]
+pub struct Histogram {
+    /// The `_bucket` metric.
+    pub metric: &'static Metric,
+    /// Upper bounds, ascending; the last is infinite.
+    pub bounds: Vec<f64>,
+    /// Cumulative counts, one per bound, non-decreasing.
+    pub counts: Vec<f64>,
+}
+
+/// The readings, histograms, facts and boot id of one poll.
 #[derive(Default)]
 pub struct Batch {
     readings: Vec<Reading>,
+    histograms: Vec<Histogram>,
     facts: Vec<Fact>,
     boot_id: Option<u64>,
+}
+
+/// A batch taken apart for the store.
+pub(crate) struct Parts {
+    pub(crate) readings: Vec<Reading>,
+    pub(crate) histograms: Vec<Histogram>,
+    pub(crate) facts: Vec<Fact>,
+    pub(crate) boot: Option<u64>,
 }
 
 impl Batch {
@@ -51,6 +72,27 @@ impl Batch {
             value,
         });
         self
+    }
+
+    /// Adds one scrape of a histogram: cumulative `counts` for ascending
+    /// `bounds`, the last bound infinite.
+    pub fn histogram(
+        &mut self,
+        metric: &'static Metric,
+        bounds: Vec<f64>,
+        counts: Vec<f64>,
+    ) -> &mut Batch {
+        self.histograms.push(Histogram {
+            metric,
+            bounds,
+            counts,
+        });
+        self
+    }
+
+    /// The histograms, in push order.
+    pub fn histograms(&self) -> &[Histogram] {
+        &self.histograms
     }
 
     /// Adds a non-numeric fact (a model name, a GPU list). A fact replaces the
@@ -85,13 +127,24 @@ impl Batch {
             .map(|r| r.value)
     }
 
-    /// Whether nothing was read.
-    pub fn is_empty(&self) -> bool {
-        self.readings.is_empty() && self.facts.is_empty()
+    /// Whether any reading or histogram of `metric` was pushed, whatever its instance.
+    pub fn carries(&self, metric: &Metric) -> bool {
+        self.readings.iter().any(|r| r.metric.id == metric.id)
+            || self.histograms.iter().any(|h| h.metric.id == metric.id)
     }
 
-    pub(crate) fn into_parts(self) -> (Vec<Reading>, Vec<Fact>, Option<u64>) {
-        (self.readings, self.facts, self.boot_id)
+    /// Whether nothing was read.
+    pub fn is_empty(&self) -> bool {
+        self.readings.is_empty() && self.histograms.is_empty() && self.facts.is_empty()
+    }
+
+    pub(crate) fn into_parts(self) -> Parts {
+        Parts {
+            readings: self.readings,
+            histograms: self.histograms,
+            facts: self.facts,
+            boot: self.boot_id,
+        }
     }
 }
 

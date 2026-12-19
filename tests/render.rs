@@ -736,3 +736,153 @@ fn every_gpu_layout_is_safe_at_every_size() {
         }
     }
 }
+
+/// The demo on the Server page.
+fn server_page(args: &[&str]) -> App {
+    let mut app = demo_with(args, Depth::Mono, Look::Terminal);
+    assert!(
+        press(&mut app, KeyCode::Char('3')),
+        "the Server page is listed"
+    );
+    app
+}
+
+#[test]
+fn demo_server_page_at_160x48() {
+    insta::assert_snapshot!(snapshot::to_text(&render(
+        &server_page(&["--demo"]),
+        160,
+        48
+    )));
+}
+
+#[test]
+fn demo_server_page_at_80x24() {
+    insta::assert_snapshot!(snapshot::to_text(&render(
+        &server_page(&["--demo"]),
+        80,
+        24
+    )));
+}
+
+/// Every Flare panel (Overview and Server) after one poll of `text`, with
+/// a model card that gives the slot total; on the Server page.
+fn flare_app(text: &'static str) -> App {
+    let fetch: Fetch = Box::new(move |path, _| {
+        let body = if path == "/v1/models" { MODELS } else { text };
+        Ok(Response {
+            status: 200,
+            body: body.to_owned(),
+        })
+    });
+    let config = config(&["--no-gpu"]);
+    let feature = flare::feature_with(Box::new(FlareSource::with_fetch(
+        "http://127.0.0.1:8000",
+        fetch,
+        None,
+    )));
+    let mut sources = feature.sources;
+    let store = Store::new(config.interval, feature.derived, Vec::new());
+    let mut app = App::new(
+        &config,
+        Theme::resolve(&FLARE, Depth::Mono, Look::Terminal),
+        || "14:05".to_owned(),
+        store,
+        feature.panels,
+    );
+    for source in &mut sources {
+        app.update(Msg::Source(poll_once(source.as_mut())));
+    }
+    assert!(
+        press(&mut app, KeyCode::Char('2')),
+        "the Server page is listed"
+    );
+    app
+}
+
+/// The series an older Flare (before v0.7.4) exposes: the Overview set only.
+fn older_flare() -> &'static str {
+    let end = FIXTURE
+        .find("flare_host_cache_lookups_total")
+        .expect("the fixture lists the newer series after the Overview set");
+    &FIXTURE[..end]
+}
+
+#[test]
+fn server_panels_follow_what_flare_exposes() {
+    let older = screen(&render(&flare_app(older_flare()), 160, 48));
+    assert!(older.contains("╭ REQUESTS "), "{older}");
+    assert!(
+        older.contains("╭ KV CACHE  ≈31% in use "),
+        "no pages and no usage ratio: in use is total minus cached minus free\n{older}"
+    );
+    assert!(older.contains("╭ HOST CACHE  IN "), "{older}");
+    for hidden in [
+        "LATENCY",
+        "ENGINE BUSY",
+        "PREFIX HITS",
+        "RAM→GPU",
+        "ENGRAM",
+        "FLARE CPU",
+    ] {
+        assert!(
+            !older.contains(hidden),
+            "{hidden} shows without its metrics\n{older}"
+        );
+    }
+
+    let newer = screen(&render(&flare_app(FIXTURE), 160, 48));
+    for shown in [
+        "╭ LATENCY  p50 / p95 · 60 s ",
+        "╭ ENGINE BUSY ",
+        "╭ KV CACHE  31% in use ",
+        "╭ PREFIX HITS ",
+        "╭ RAM→GPU ",
+        "╭ ENGRAM HITS ",
+        "╭ FLARE CPU ",
+        "│ SLOTS ",
+        "1 / 8 active",
+        "PARKED 2 (1 swapped)",
+        "REJECTED IN 60 s   generation capacity — ",
+        "SINCE START 3",
+        "FINISHED stop 1200 · length 125",
+        "BY API chat 1200",
+        "CACHED 98.3k tok (128 pinned · 640 idle pages)",
+        "GPU 548 / 2048 pages free   RAM 1500 / 2048 pages free   PAGE 128 tok",
+        "LAST ERROR 5 unaligned (latched since start)",
+        "RSS 12.4 GiB   OPEN FILES 312",
+    ] {
+        assert!(newer.contains(shown), "missing {shown:?}\n{newer}");
+    }
+    assert!(
+        newer.contains("│ FIRST TOKEN         — / —"),
+        "one scrape has no window yet\n{newer}"
+    );
+}
+
+#[test]
+fn every_server_layout_is_safe_at_every_size() {
+    let apps = [
+        flare_app(older_flare()),
+        flare_app(FIXTURE),
+        server_page(&["--demo"]),
+    ];
+    for (width, height) in [
+        (160, 48),
+        (120, 35),
+        (80, 24),
+        (64, 22),
+        (63, 21),
+        (40, 12),
+        (1, 1),
+        (0, 0),
+    ] {
+        for app in &apps {
+            let text = screen(&render(app, width, height));
+            assert!(
+                !text.contains("NaN") && !text.contains("inf"),
+                "{width}x{height}:\n{text}"
+            );
+        }
+    }
+}

@@ -99,6 +99,64 @@ fn fetch() -> Fetch {
     })
 }
 
+/// Request-time bucket bounds, in seconds, as Flare uses them.
+const REQUEST_BOUNDS: &[f64] = &[
+    0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0,
+    320.0, 640.0, 1280.0, 2560.0,
+];
+/// Token-time bucket bounds, in seconds, as Flare uses them.
+const TOKEN_BOUNDS: &[f64] = &[
+    0.001, 0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3,
+    0.5, 1.0, 2.5,
+];
+
+/// A synthetic Prometheus histogram.
+struct Histogram {
+    name: &'static str,
+    bounds: &'static [f64],
+    /// Observations per bucket (not cumulative), the `+Inf` bucket last.
+    counts: Vec<u64>,
+    sum: f64,
+}
+
+impl Histogram {
+    fn new(name: &'static str, bounds: &'static [f64]) -> Histogram {
+        Histogram {
+            name,
+            bounds,
+            counts: vec![0; bounds.len() + 1],
+            sum: 0.0,
+        }
+    }
+
+    fn observe(&mut self, value: f64) {
+        let bucket = self.bounds.partition_point(|&b| b < value);
+        self.counts[bucket] += 1;
+        self.sum += value;
+    }
+
+    /// `_bucket{le}` lines, `_sum` and `_count`, as Flare writes them.
+    fn render(&self, out: &mut String) {
+        let mut cumulative = 0;
+        for (i, count) in self.counts.iter().enumerate() {
+            cumulative += count;
+            let le = self
+                .bounds
+                .get(i)
+                .map_or_else(|| "+Inf".to_owned(), |b| b.to_string());
+            out.push_str(&format!(
+                "{}_bucket{{le=\"{le}\"}} {cumulative}\n",
+                self.name
+            ));
+        }
+        out.push_str(&format!(
+            "{name}_sum {sum}\n{name}_count {cumulative}\n",
+            name = self.name,
+            sum = self.sum
+        ));
+    }
+}
+
 /// The synthetic server's running totals.
 struct Server {
     step: u64,
@@ -111,8 +169,24 @@ struct Server {
     completed: f64,
     host_hits: f64,
     host_reused: f64,
+    host_lookups: f64,
     bytes_out: f64,
     bytes_in: f64,
+    lookups: f64,
+    hits: f64,
+    execution_ns: f64,
+    executions: f64,
+    cancelled: f64,
+    preemptions: f64,
+    rejected: f64,
+    offload_bytes: f64,
+    disk_bytes: f64,
+    commands: f64,
+    engram_hits: f64,
+    engram_misses: f64,
+    engram_disk: f64,
+    cpu: f64,
+    histograms: [Histogram; 5],
 }
 
 impl Default for Server {
@@ -128,8 +202,30 @@ impl Default for Server {
             completed: 1300.0,
             host_hits: 300.0,
             host_reused: 1_200_000.0,
-            bytes_out: 12.0 * 1024.0 * 1024.0 * 1024.0,
-            bytes_in: 9.5 * 1024.0 * 1024.0 * 1024.0,
+            host_lookups: 500.0,
+            bytes_out: 12.0 * GIB,
+            bytes_in: 9.5 * GIB,
+            lookups: 4000.0,
+            hits: 2400.0,
+            execution_ns: 7.0e12,
+            executions: 300_000.0,
+            cancelled: 5.0,
+            preemptions: 1.0,
+            rejected: 3.0,
+            offload_bytes: 400.0 * GIB,
+            disk_bytes: 40.0 * GIB,
+            commands: 900_000.0,
+            engram_hits: 9.0e6,
+            engram_misses: 1.0e6,
+            engram_disk: 60.0 * GIB,
+            cpu: 9800.0,
+            histograms: [
+                Histogram::new("flare_time_to_first_token_seconds", REQUEST_BOUNDS),
+                Histogram::new("flare_inter_token_latency_seconds", TOKEN_BOUNDS),
+                Histogram::new("flare_time_per_output_token_seconds", TOKEN_BOUNDS),
+                Histogram::new("flare_request_e2e_seconds", REQUEST_BOUNDS),
+                Histogram::new("flare_request_queue_seconds", REQUEST_BOUNDS),
+            ],
         }
     }
 }
@@ -147,16 +243,18 @@ fn wave(step: u64, period: u64) -> f64 {
 impl Server {
     /// The exposition for the current second, then one second on.
     fn next(&mut self) -> String {
-        let burst = self.step % 29;
+        let step = self.step;
+        let burst = step % 29;
         let prefill = if burst < 3 {
             18_000.0 - 4000.0 * burst as f64
         } else {
-            60.0 + 20.0 * wave(self.step, 9)
+            60.0 + 20.0 * wave(step, 9)
         };
-        let generation = 129.0 + 14.0 * wave(self.step, 30) + 6.0 * wave(self.step, 7);
-        let verify = 37.8 + 4.0 * wave(self.step, 48);
-        let acceptance = 2.41 + 0.15 * wave(self.step, 90);
-        let active = 1 + (self.step / 11) % 3;
+        let generation = 129.0 + 14.0 * wave(step, 30) + 6.0 * wave(step, 7);
+        let verify = 37.8 + 4.0 * wave(step, 48);
+        let acceptance = 2.41 + 0.15 * wave(step, 90);
+        let active = 1 + (step / 11) % 3;
+        let busy = 0.82 + 0.08 * wave(step, 41);
 
         self.prefill += prefill;
         self.generated += generation;
@@ -165,21 +263,53 @@ impl Server {
         self.accepted += verify * acceptance;
         self.verified += verify * 3.0;
         self.completed += active as f64 * 0.3;
-        self.host_hits += 0.3;
+        self.host_hits += 3.0;
+        self.host_lookups += 5.0;
         self.host_reused += 400.0;
         self.bytes_out += 1.2e8;
         self.bytes_in += 9.5e7;
+        self.lookups += 3.0;
+        self.hits += if step.is_multiple_of(5) { 1.0 } else { 2.0 };
+        self.execution_ns += busy * 1e9;
+        self.executions += verify;
+        self.cancelled += f64::from(step.is_multiple_of(43));
+        self.preemptions += f64::from(step.is_multiple_of(89));
+        self.rejected += f64::from(step.is_multiple_of(97));
+        self.offload_bytes += 1.8e8 + 4.0e7 * wave(step, 19);
+        self.disk_bytes += 2.0e7;
+        self.commands += 120.0;
+        self.engram_hits += 9000.0 + 600.0 * wave(step, 33);
+        self.engram_misses += 1000.0;
+        self.engram_disk += 1.2e8;
+        self.cpu += 1.12 + 0.1 * wave(step, 27);
+        // One request completes about every three seconds; token times every second.
+        if step.is_multiple_of(3) {
+            let [ttft, _, _, e2e, queue] = &mut self.histograms;
+            ttft.observe(0.30 + 0.12 * wave(step, 17) + 0.6 * f64::from(step.is_multiple_of(31)));
+            e2e.observe(6.0 + 2.5 * wave(step, 23));
+            queue
+                .observe(0.004 + 0.003 * wave(step, 13) + 0.2 * f64::from(step.is_multiple_of(37)));
+        }
+        for k in 0..4 {
+            let [_, itl, tpot, _, _] = &mut self.histograms;
+            itl.observe(0.026 + 0.006 * wave(step + k * 5, 11));
+            tpot.observe(0.024 + 0.004 * wave(step + k * 3, 19));
+        }
         self.step += 1;
 
         let pending = u64::from(self.step % 37 < 3);
         let free_kv = 262_144 - active * 4096;
-        format!(
+        // Pages of 128 tokens: 2048 on the GPU, 2048 in host memory.
+        let in_use_pages = (524_288 - 98_304 - free_kv) / 128;
+        let free_pages = free_kv / 128;
+        let mut text = format!(
             "flare_active_requests {active}\n\
              flare_pending_requests {pending}\n\
              flare_free_request_slots {free}\n\
              flare_requests_completed_total {completed}\n\
              flare_requests_failed_total 2\n\
              flare_first_response_median_seconds {median}\n\
+             flare_first_response_samples {samples}\n\
              flare_sleeping 0\n\
              flare_uptime_seconds {uptime}\n\
              process_start_time_seconds 1766150000\n\
@@ -197,14 +327,78 @@ impl Server {
              flare_free_kv_tokens {free_kv}\n\
              flare_total_kv_tokens 524288\n\
              flare_host_cache_hits_total {host_hits}\n\
+             flare_host_cache_lookups_total {host_lookups}\n\
              flare_host_cache_reused_tokens_total {host_reused}\n\
              flare_host_cache_memory_records 42\n\
              flare_host_cache_disk_records 118\n\
+             flare_host_cache_memory_bytes 13314398618\n\
+             flare_host_cache_disk_bytes 126701535232\n\
+             flare_host_cache_store_failed_total 0\n\
+             flare_host_cache_fetch_failed_total 0\n\
              flare_host_cache_bytes_out_total {bytes_out}\n\
-             flare_host_cache_bytes_in_total {bytes_in}\n",
+             flare_host_cache_bytes_in_total {bytes_in}\n\
+             flare_parked_requests {pending}\n\
+             flare_swapped_requests 0\n\
+             flare_retiring_request_slots 0\n\
+             flare_admission_rejections_total{{reason=\"generation_capacity\"}} 0\n\
+             flare_admission_rejections_total{{reason=\"http_slots\"}} 0\n\
+             flare_admission_rejections_total{{reason=\"request_queue\"}} {rejected}\n\
+             flare_requests_admitted_total {admitted}\n\
+             flare_requests_cancelled_total {cancelled}\n\
+             flare_preemptions_total {preemptions}\n\
+             flare_requests_finished_total{{finish_reason=\"stop\"}} {stopped}\n\
+             flare_requests_finished_total{{finish_reason=\"length\"}} {length}\n\
+             flare_requests_finished_total{{finish_reason=\"tool_calls\"}} 0\n\
+             flare_http_inflight_requests {inflight}\n\
+             flare_http_request_capacity 64\n\
+             flare_http_requests_total{{api=\"chat\"}} {chat}\n\
+             flare_http_requests_total{{api=\"completions\"}} 37\n\
+             flare_http_requests_total{{api=\"messages\"}} 0\n\
+             flare_generated_tokens_last_minute {last_minute}\n\
+             flare_scheduler_execution_nanoseconds_total{{reason=\"ordinary\"}} {execution_ns}\n\
+             flare_scheduler_execution_nanoseconds_total{{reason=\"discovery\"}} 41000000000\n\
+             flare_scheduler_executions_total{{reason=\"ordinary\"}} {executions}\n\
+             flare_scheduler_executions_total{{reason=\"discovery\"}} 2100\n\
+             flare_request_kv_pages {request_pages}\n\
+             flare_reserved_kv_pages 40\n\
+             flare_total_kv_pages 4096\n\
+             flare_cached_kv_pages_pinned 128\n\
+             flare_cached_kv_pages_idle 640\n\
+             flare_device_kv_pages 2048\n\
+             flare_free_device_kv_pages {free_device}\n\
+             flare_host_kv_pages 2048\n\
+             flare_free_host_kv_pages 1500\n\
+             flare_kv_page_tokens 128\n\
+             flare_kv_cache_usage_ratio {usage}\n\
+             flare_cache_lookups_total {lookups}\n\
+             flare_cache_hits_total {hits}\n\
+             flare_async_transfer_bytes_host_to_dev_total{{channel=\"kv\",rank=\"0\"}} {offload_kv}\n\
+             flare_async_transfer_bytes_host_to_dev_total{{channel=\"weights\",rank=\"0\"}} {offload_weights}\n\
+             flare_async_transfer_bytes_disk_to_host_total{{channel=\"kv\",rank=\"0\"}} 0\n\
+             flare_async_transfer_bytes_disk_to_dev_total{{channel=\"weights\",rank=\"0\"}} {disk_bytes}\n\
+             flare_async_transfer_device_pool_bytes{{channel=\"kv\",rank=\"0\"}} 2147483648\n\
+             flare_async_transfer_device_pool_bytes{{channel=\"weights\",rank=\"0\"}} 2147483648\n\
+             flare_async_transfer_host_pool_bytes{{channel=\"kv\",rank=\"0\"}} 34359738368\n\
+             flare_async_transfer_submitted_cmds_total{{channel=\"kv\",rank=\"0\"}} {commands}\n\
+             flare_async_transfer_completed_cmds_total{{channel=\"kv\",rank=\"0\"}} {commands}\n\
+             flare_async_transfer_rejected_cmds_total{{channel=\"kv\",rank=\"0\"}} 0\n\
+             flare_async_transfer_canceled_cmds_total{{channel=\"kv\",rank=\"0\"}} 0\n\
+             flare_async_transfer_last_error{{channel=\"kv\",rank=\"0\"}} 0\n\
+             flare_engram_row_cache_hits_total {engram_hits}\n\
+             flare_engram_row_cache_misses_total {engram_misses}\n\
+             flare_engram_row_cache_bytes 12884901888\n\
+             flare_engram_row_cache_resident_rows 1200000\n\
+             flare_engram_row_cache_capacity_rows 2000000\n\
+             flare_engram_disk_bytes_total {engram_disk}\n\
+             flare_engram_gather_outcomes_total{{outcome=\"cache\"}} {gathers_cache}\n\
+             flare_engram_gather_outcomes_total{{outcome=\"ram\"}} {gathers_ram}\n\
+             process_cpu_seconds_total {cpu}\n\
+             process_resident_memory_bytes 13314398618\n\
+             process_open_fds 312\n",
             free = 8 - active,
             completed = self.completed.floor(),
             median = 0.42 + 0.03 * wave(self.step, 120),
+            samples = 38 + self.step % 7,
             uptime = 8820 + self.step,
             prefill = self.prefill.floor(),
             generated = self.generated.floor(),
@@ -213,10 +407,41 @@ impl Server {
             accepted = self.accepted.floor(),
             verified = self.verified.floor(),
             host_hits = self.host_hits.floor(),
+            host_lookups = self.host_lookups.floor(),
             host_reused = self.host_reused.floor(),
             bytes_out = self.bytes_out.floor(),
             bytes_in = self.bytes_in.floor(),
-        )
+            rejected = self.rejected,
+            admitted = self.completed.floor() + 3.0 + self.cancelled,
+            cancelled = self.cancelled,
+            preemptions = self.preemptions,
+            stopped = (self.completed * 0.9).floor(),
+            length = (self.completed * 0.1).floor(),
+            inflight = active + pending,
+            chat = self.completed.floor() - 32.0,
+            last_minute = (generation * 60.0 / 5.0).round() * 5.0,
+            execution_ns = self.execution_ns.floor(),
+            executions = self.executions.floor(),
+            request_pages = in_use_pages - 40,
+            free_device = free_pages - 1500,
+            usage = in_use_pages as f64 / 4096.0,
+            lookups = self.lookups,
+            hits = self.hits,
+            offload_kv = (self.offload_bytes * 0.75).floor(),
+            offload_weights = (self.offload_bytes * 0.25).floor(),
+            disk_bytes = self.disk_bytes.floor(),
+            commands = self.commands,
+            engram_hits = self.engram_hits.floor(),
+            engram_misses = self.engram_misses,
+            engram_disk = self.engram_disk.floor(),
+            gathers_cache = 9 * self.step,
+            gathers_ram = self.step,
+            cpu = (self.cpu * 100.0).floor() / 100.0,
+        );
+        for histogram in &self.histograms {
+            histogram.render(&mut text);
+        }
+        text
     }
 }
 
@@ -339,31 +564,48 @@ fn demo_reading(index: u16, step: u64, throttled: bool, want: Want) -> GpuReadin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flare::{metrics, prom::Scanner};
+    use crate::{
+        flare::{metrics, prom::Scanner},
+        model::metric::{Instance, Kind},
+    };
+    use std::collections::HashMap;
 
     #[test]
     fn every_flare_metric_is_present_and_nothing_is_skipped() {
         let mut server = Server::default();
         let mut batch = Batch::default();
         let stats = Scanner::new(metrics::ALL).scan(&server.next(), &mut batch);
-        assert_eq!((stats.unknown, stats.malformed), (0, 0));
+        // Only the histograms' `_sum` and `_count` lines go unread.
+        assert_eq!((stats.unknown, stats.malformed), (10, 0));
         for metric in metrics::ALL {
-            assert!(batch.value(metric).is_some(), "{} is missing", metric.id);
+            assert!(batch.carries(metric), "{} is missing", metric.id);
         }
+        assert_eq!(batch.histograms().len(), 5);
     }
 
     #[test]
     fn counters_only_go_up_and_the_sequence_is_deterministic() {
         let (mut a, mut b) = (Server::default(), Server::default());
-        let mut previous = 0.0;
-        for _ in 0..200 {
+        let mut previous: HashMap<(&str, Instance), f64> = HashMap::new();
+        for step in 0..400 {
             let text = a.next();
             assert_eq!(text, b.next());
             let mut batch = Batch::default();
             Scanner::new(metrics::ALL).scan(&text, &mut batch);
-            let prefill = batch.value(&metrics::PREFILL_TOKENS).unwrap_or_default();
-            assert!(prefill >= previous);
-            previous = prefill;
+            for r in batch.readings() {
+                if r.metric.kind == Kind::Counter {
+                    let last = previous.insert((r.metric.id, r.instance.clone()), r.value);
+                    assert!(
+                        last.is_none_or(|last| r.value >= last),
+                        "{} {:?} went back at step {step}",
+                        r.metric.id,
+                        r.instance
+                    );
+                }
+            }
+            for h in batch.histograms() {
+                assert!(h.counts.is_sorted(), "{} is cumulative", h.metric.id);
+            }
         }
     }
 
