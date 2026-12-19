@@ -118,10 +118,11 @@ jobs:
             exit 1
           fi
       # Documentation describes the current state. docs/design.md is the design
-      # record written before the code, so it is not checked. Warnings only.
+      # record written before the code, and HANDOVER.md states the goal; neither is
+      # checked. Warnings only.
       - name: History words in documentation
         run: |
-          git ls-files README.md CONTRIBUTING.md 'docs/*.md' ':!docs/design.md' |
+          git ls-files '*.md' ':!docs/design.md' ':!HANDOVER.md' |
             xargs -r grep -nwiE 'now|no longer|instead of' |
             while IFS=: read -r file line _; do
               echo "::warning file=$file,line=$line::history word in documentation; describe the current state"

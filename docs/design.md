@@ -1170,10 +1170,10 @@ If a source cannot be read its section is replaced by one line with the reason (
   - MSRV job `cargo +1.88 check --all-targets --locked`
   - `tests/pty.sh`, and `tests/cpu.sh` as an advisory step (from M0b)
   - `cargo-deny` (advisories, licences, bans, sources; `deny.toml`): it covers the vulnerability audit and keeps copyleft crates, `chrono` and `openssl` out. It is installed with `cargo install --locked cargo-deny@0.22.3`, because `EmbarkStudios/cargo-deny-action` builds a Docker image whose base is not pinned, which `actions.lock` cannot cover [V]
-  - no-Python check: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in `README.md`, `CONTRIBUTING.md` and `docs/`, skipping this design record (the layering rules run inside `cargo test`)
+  - no-Python check: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in the repository's Markdown files, skipping this design record and `HANDOVER.md` (the layering rules run inside `cargo test`)
   - `zizmor` (`zizmorcore/zizmor-action`, zizmor pinned to 1.33.1) with no findings; the action defaults to `advanced-security: true`, which uploads SARIF and needs `security-events: write`, so set `advanced-security: false` to keep `contents: read` [V]. zizmor accepts tag-pinned `uses:` when `actions.lock` covers them; without the lockfile it requires hash pins [V]
   - action-lock check: `gh actions-lock --verify` (the extension pinned with `gh extension install github/gh-actions-lock --pin v0.5.1`), which fails when the lockfile is incomplete or a pin would be rejected
-- Hygiene: pin every action to a release tag and lock with `gh actions-lock` (writes `.github/workflows/actions.lock`; re-run after any `uses:` change); `.github/dependabot.yml` for `cargo` and `github-actions`, weekly. Dependabot bumps change `uses:` pins but cannot regenerate the lock, so those pull requests fail the action-lock check until someone re-runs the tool; `CONTRIBUTING.md` says so. Commit `Cargo.lock`.
+- Hygiene: pin every action to a release tag and lock with `gh actions-lock` (writes `.github/workflows/actions.lock`; re-run after any `uses:` change); `.github/dependabot.yml` for `cargo` and `github-actions`, weekly. Dependabot bumps change `uses:` pins but cannot regenerate the lock, so those pull requests fail the action-lock check until someone re-runs the tool on their branch; a comment in `.github/dependabot.yml` says so. Commit `Cargo.lock`.
 - Release job on `v*` tags, added in M7 only if the owner then chooses to publish binaries (decision 15): gnu targets for x86_64 and aarch64, built on the oldest practical runner for the glibc floor. Until then the install path is `cargo install --git`.
 - Clippy `disallowed-methods` (in `clippy.toml`, exact paths, section 6) forbids every `Device` setter and non-GET `ureq` call, keeping the read-only promise.
 
@@ -1181,11 +1181,11 @@ If a source cannot be read its section is replaced by one line with the reason (
 
 ## 9. Milestones
 
-Each milestone is a small, reviewable commit (or a few) on `main` that ends with something to show; there are no feature branches or pull requests (decision 19). M0a to M2 already give a Flare-look tool without a GPU. The README grows with each milestone (what exists, how to run it); `HANDOVER.md` is deleted in the last one.
+Each milestone is a small, reviewable commit (or a few) on `main` that ends with something to show; there are no feature branches or pull requests (decision 19). M0a to M2 already give a Flare-look tool without a GPU. The README is written in M7, with usage and `--snapshot` images; `HANDOVER.md` is deleted in the same milestone.
 
 | # | Milestone | Demo |
 |---|---|---|
-| M0a | Crate (lib + thin bin), `Cargo.toml` (clap only), lints, `clippy.toml`, `cli.rs` with `tests/cli.rs`, `tests/layering.rs`, `deny.toml`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, no-Python check, MSRV), `CONTRIBUTING.md` | CI green on an empty UI |
+| M0a | Crate (lib + thin bin), `Cargo.toml` (clap only), lints, `clippy.toml`, `cli.rs` with `tests/cli.rs`, `tests/layering.rs`, `deny.toml`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, no-Python check, MSRV) | CI green on an empty UI |
 | M0b | `app/terminal.rs` (guard, `FrameWriter`, panic hook, signal thread, input thread), header and tabs, `tests/pty.sh` | `flare-top` shows the header, quits on `q`; `kill -TERM` and a forced panic leave the terminal clean |
 | M1 | `model/` (Metric, Batch, Source, runner, Series, Store, Alarm, Derived), `flare/` (scanner, `metrics.rs`, fetch, `FlareSource`), `ureq` and its `disallowed-methods` entries, ledger lines, UNREACHABLE and recovery, fixture and parser tests, **`tests/extension.rs` as the compile gate for the plug-in types** | Live numbers against a real Flare; stop it and the header turns UNREACHABLE, start it and it recovers with no spike |
 | M2 | Theme (`terminal` and `flare` looks, `--theme`) and depth detection, `Glyphs` with charset detection, plot and meter widgets, `Panel`, `PanelFrame`, `plan()`, Overview 2x2 grid, compact mode, hint bar, `--demo`, `--snapshot` (text, ANSI, SVG), render and snapshot tests | `flare-top --demo` at 160x48 and 80x24 looks like Flare, no hardware needed |
@@ -1200,8 +1200,8 @@ Each milestone is a small, reviewable commit (or a few) on `main` that ends with
 Carried over from the earlier spec, and checked in the last milestone (M7):
 - `cargo test`, `cargo clippy` and `cargo fmt --check` pass locally and in CI, and the zizmor job is clean.
 - Against a running Flare server on an NVIDIA GPU: the full-screen view shows every section; its figures move under load; `--once` prints a full report; stopping Flare shows UNREACHABLE without exiting, and starting it again recovers.
-- The README replaces its "being built" line with usage documentation, and `HANDOVER.md` is deleted in the same commit.
-- Each milestone commit message lists what was tested by hand (the NVML checklist: a discrete GPU, a multi-GPU box if available, NVML absent, a throttling GPU) and anything left out. `CONTRIBUTING.md` carries this list.
+- A README with usage documentation exists, and `HANDOVER.md` is deleted in the same commit.
+- Each milestone commit message lists what was tested by hand (the NVML checklist: a discrete GPU, a multi-GPU box if available, NVML absent, a throttling GPU) and anything left out.
 
 ---
 
@@ -1213,7 +1213,7 @@ The owner answered each question on 2026-12-19. The design follows these answers
 |---|---|---|
 | 1 | Delivery: one pull request (as the earlier spec said) or stacked milestones M0a to M7? | Stacked milestones. Each is reviewable and demoable (section 9), and is committed directly to `main` (decision 19). |
 | 2 | Tabs (Overview, GPU, Server) or everything on one screen? | Tabs. Overview is Flare's own look with a GPU band; detail pages avoid the 160x48 crush. |
-| 3 | Header text: a ` FLARE ` chip plus `/ TOP` (Flare's own says `/ HELIOS`), or a plain title? | Plain title: `flare-top` in bold cyan, no ` FLARE ` chip, so it never looks like an NVIDIA product. The README keeps its "not affiliated with or endorsed by NVIDIA" line (sections 2.2 to 2.4, 7.3). |
+| 3 | Header text: a ` FLARE ` chip plus `/ TOP` (Flare's own says `/ HELIOS`), or a plain title? | Plain title: `flare-top` in bold cyan, no ` FLARE ` chip, so it never looks like an NVIDIA product. The README (M7) carries the line "not affiliated with or endorsed by NVIDIA" (sections 2.2 to 2.4, 7.3). |
 | 4 | Default interval 1.0 s or Flare's own 0.5 s? | 1.0 s. A remote scrape is 50 KB or more on a two-worker server; 1 s gives a 2 s rate window of 2 to 3 samples. `--interval 0.5` works. |
 | 5 | Paint the dark navy canvas by default, ignoring the terminal theme? | No. The default `terminal` look keeps the terminal's own background and foreground and uses Flare's colours for series, states and chips. Flare's painted canvas stays available as `--theme flare` (sections 2.7, 2.8, 4.4, 7.1). |
 | 6 | Add a red Alert colour, the one deviation from Flare's palette? | Yes. |

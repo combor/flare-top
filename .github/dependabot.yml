@@ -9,7 +9,7 @@ updates:
 
   # A bump changes a `uses:` pin but cannot regenerate actions.lock, so its pull
   # request fails the "Action lock" job until someone runs `gh actions-lock` on
-  # the branch (CONTRIBUTING.md).
+  # the branch and pushes the updated lockfile.
   - package-ecosystem: github-actions
     directory: /
     schedule:

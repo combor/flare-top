@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "A full-screen terminal monitor for a Flare inference server and its NVIDIA GPUs"
 license = "BSD-3-Clause"
 repository = "https://github.com/combor/flare-top"
-readme = "README.md"
 publish = false
 
 [dependencies]
