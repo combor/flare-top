@@ -24,7 +24,10 @@ use flare_top::{
         store::Store,
     },
     snapshot,
-    ui::theme::{Depth, FLARE, Look, Theme},
+    ui::{
+        glyphs::{Charset, Glyphs},
+        theme::{Depth, FLARE, Look, Theme},
+    },
 };
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -1130,4 +1133,47 @@ fn the_focused_panel_has_an_accent_border() {
     let top = row(&buf, 2);
     assert!(top.starts_with("╭ GPUS · 12"), "{top:?}");
     assert_eq!(buf[(0, 2)].fg, cyan, "the GPU list has the keyboard");
+}
+
+#[test]
+fn demo_ascii_at_100x32() {
+    insta::assert_snapshot!(snapshot::to_text(&render(
+        &demo_with(&["--demo", "--ascii"], Depth::Mono, Look::Terminal),
+        100,
+        32
+    )));
+}
+
+#[test]
+fn ascii_draws_only_seven_bit_characters_on_every_page() {
+    for args in [
+        &["--demo", "--ascii"][..],
+        &["--demo=gb10", "--ascii"],
+        &["--demo=12", "--ascii"],
+    ] {
+        let mut app = demo_with(args, Depth::TrueColor, Look::Terminal);
+        for key in ['1', '2', '3', '?'] {
+            press(&mut app, KeyCode::Char(key));
+            for (w, h) in [(160, 48), (80, 24), (40, 12)] {
+                let text = screen(&render(&app, w, h));
+                assert!(text.is_ascii(), "{args:?} {key} {w}x{h}:\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_linux_console_gets_block_plots_and_square_corners() {
+    let mut app = demo_app(Depth::Ansi16, Look::Terminal);
+    app.set_glyphs(Glyphs::new(Charset::Console));
+    let buf = render(&app, 160, 48);
+    assert!(!cells(&buf).any(|c| is_braille(c.symbol())), "no braille");
+    let text = screen(&buf);
+    assert!(
+        text.contains('▀') || text.contains('▄'),
+        "half-block plots\n{text}"
+    );
+    assert!(text.starts_with(" flare-top  • RUNNING"), "{text}");
+    assert!(row(&buf, 2).starts_with("┌ PREFILL"), "{:?}", row(&buf, 2));
+    assert!(!text.contains('╭') && !text.contains('●'), "{text}");
 }

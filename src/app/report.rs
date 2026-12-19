@@ -8,7 +8,7 @@ use crate::{
     flare::{self, Badge},
     gpu,
     model::{fmt, store::Health},
-    ui::panel::Page,
+    ui::{glyphs, panel::Page},
 };
 
 use super::App;
@@ -70,7 +70,7 @@ impl App {
                 out.push_str(&format!("  {label:<10}{value}\n"));
             }
         }
-        out
+        glyphs::translate_text(&out, self.glyphs.charset)
     }
 
     /// Whether an essential source (Flare, or the GPUs when they are on)

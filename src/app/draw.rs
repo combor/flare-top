@@ -16,6 +16,7 @@ use crate::{
     gpu,
     model::{alarm::Severity, fmt, source::SourceError, store::Health},
     ui::{
+        glyphs,
         layout::{Request, plan},
         panel::{Cx, Page, Panel},
         theme::{Role, Theme},
@@ -60,6 +61,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     if app.help_open() {
         super::help::render(app, area, buf);
     }
+    glyphs::translate(buf, app.glyphs.charset);
 }
 
 fn row(area: Rect, n: u16) -> Rect {

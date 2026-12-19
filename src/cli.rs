@@ -51,6 +51,8 @@ pub struct Config {
     pub color: ColorChoice,
     /// Look as chosen.
     pub theme: ThemeChoice,
+    /// Seven-bit ASCII only (`--ascii`): for the Linux console or a non-UTF-8 terminal.
+    pub ascii: bool,
     /// What to do: run the monitor, print a report, or render one frame.
     pub mode: Mode,
     /// What `--demo` simulates; `None` reads real Flare and GPUs.
@@ -266,6 +268,10 @@ struct Cli {
     #[arg(long, value_enum, value_name = "LOOK", ignore_case = true)]
     theme: Option<ThemeChoice>,
 
+    /// Draw with ASCII only: no braille, box lines or symbols (the Linux console gets block plots without it)
+    #[arg(long)]
+    ascii: bool,
+
     /// Print one plain-text report of every figure and exit, with no terminal UI
     #[arg(long)]
     once: bool,
@@ -371,6 +377,7 @@ impl Cli {
             gpus,
             color,
             theme,
+            ascii: self.ascii,
             mode,
             demo: self.demo,
             api_key: env_value(env, env::API_KEY)?.map(ApiKey),

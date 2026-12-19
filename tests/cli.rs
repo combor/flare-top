@@ -589,3 +589,14 @@ fn without_a_terminal_the_report_is_printed() {
         "the screen was never taken over"
     );
 }
+
+#[test]
+fn ascii_reports_are_seven_bit() {
+    assert!(!parse(&[]).unwrap().ascii);
+    assert!(parse(&["--ascii"]).unwrap().ascii);
+    let out = run(&["--demo", "--once", "--ascii"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = text(&out.stdout);
+    assert!(report.is_ascii(), "{report}");
+    assert!(report.contains("WEIGHTS 124 GB/s (estimate)"), "{report}");
+}

@@ -31,6 +31,7 @@ pub fn run(config: &Config, size: Size, out: Option<&OutFile>) -> ExitCode {
         }
     };
     let theme = Theme::resolve(&FLARE, depth, app::look(config.theme));
+    // Snapshots are reproducible: only `--ascii` changes the charset, not the environment.
     let app = App::new(config, theme, app::local_time, parts.store, parts.panels);
     let buf = render(&app, size);
     let text = match format {

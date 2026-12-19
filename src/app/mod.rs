@@ -127,7 +127,11 @@ impl App {
             store,
             panels,
             ui: UiState::default(),
-            glyphs: Glyphs::new(glyphs::Charset::Unicode),
+            glyphs: Glyphs::new(if config.ascii {
+                glyphs::Charset::Ascii
+            } else {
+                glyphs::Charset::Unicode
+            }),
             authority: authority.to_owned(),
             interval: config.interval,
             interval_text: format!("every {} s", seconds(config.interval)),
@@ -496,7 +500,7 @@ pub fn sample(config: &Config) -> Parts {
 /// and charset the terminal gets and why.
 pub fn describe_setup(app: &mut App, config: &Config, env: &dyn Fn(&str) -> Option<String>) {
     let (depth, why) = detect_depth(forced_depth(config.color), env);
-    let (charset, charset_why) = glyphs::detect_charset(env);
+    let (charset, charset_why) = glyphs::detect_charset(config.ascii, env);
     app.set_glyphs(Glyphs::new(charset));
     app.set_setup(
         format!("{depth:?} ({why})"),
