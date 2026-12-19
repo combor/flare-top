@@ -1,0 +1,7 @@
+# CI lints test code too (`--all-targets`).
+allow-unwrap-in-tests = true
+
+# The read-only promise is enforced with `disallowed-methods`, one exact path per
+# entry: the `ureq` write calls arrive with `ureq` (M1) and the NVML `Device`
+# setters with `nvml-wrapper` (M3). Paths into crates that are not dependencies
+# yet would only produce "does not refer to a reachable function" warnings.

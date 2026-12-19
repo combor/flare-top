@@ -996,7 +996,7 @@ rust-version = "1.88"            # ratatui 0.30.2's MSRV; `cargo check` and `tes
 ratatui      = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
 ureq         = { version = "3.6", default-features = false }
 nvml-wrapper = { version = "0.13", optional = true }
-clap         = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env", "suggestions"] }
+clap         = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 serde_json   = "1"
 signal-hook  = { version = "0.3", default-features = false, features = ["iterator"] }
 jiff         = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
@@ -1025,14 +1025,14 @@ todo = "warn"
 unwrap_used = "warn"
 ```
 
-`clippy.toml` sits beside it: `allow-unwrap-in-tests = true` (CI runs `--all-targets`, which lints test code and would fail on `.unwrap()` there [V]) and `disallowed-methods`, one entry per exact path. Wildcards such as `Device::set_*` are not supported and only warn "does not refer to a reachable function" [V]. The list covers the `Device` `&mut self` setters (26 of them) and `ureq::Agent::{post,put,delete,patch,run}` plus `ureq::{post,put,delete,patch}`.
+`clippy.toml` sits beside it: `allow-unwrap-in-tests = true` (CI runs `--all-targets`, which lints test code and would fail on `.unwrap()` there [V]) and `disallowed-methods`, one entry per exact path. Wildcards such as `Device::set_*` are not supported and only warn "does not refer to a reachable function" [V]. The list covers the `Device` `&mut self` setters (26 of them) and `ureq::Agent::{post,put,delete,patch,run}` plus `ureq::{post,put,delete,patch}`. Each dependency enters `Cargo.toml` with the milestone that first uses it, and its `disallowed-methods` entries with it (`ureq` in M1, `nvml-wrapper` in M3), because a path into a crate outside the dependency graph only warns.
 
 | Crate | Version | Features | Why |
 |---|---|---|---|
 | ratatui | 0.30.2 (2026-06-19, MSRV 1.88) | `crossterm`, `layout-cache`, `underline-color`; defaults off | The only live Rust TUI framework; Flare uses it. Trimming drops the `macros` crate and the calendar `time` dependency (63 packages against 70 [V]). Use `ratatui::crossterm`; no direct `crossterm` dependency, so versions cannot split. Pin `0.30`: 0.31 will break APIs, so keep ratatui calls in `ui/`, `app/` and the `*/panels.rs` files. |
 | ureq | 3.6.0 | none | Blocking plain-HTTP client, 10 packages, +0.5 MB [V]. Its defaults (rustls, aws-lc, gzip) cost +3.9 MB, 26 packages and +32 s, and Flare serves plain HTTP. |
 | nvml-wrapper | 0.13.0 (2026-08-31, MIT OR Apache-2.0) | defaults | Loads `libnvidia-ml.so.1` at run time; hides all `unsafe`. Confined to `gpu/nvml.rs`. About +0.2 MB [V]. |
-| clap | 4.6.x | minimal list above | Help quality, `[env: …]` display, did-you-mean. About +0.5 MB. |
+| clap | 4.6.x | minimal list above | Help quality, did-you-mean. About +0.5 MB. Its `env` feature is left out: `cli.rs` resolves `FLARE_TOP_*` through a lookup function, so tests pass their own environment (setting process variables is `unsafe` in edition 2024, and a developer's own `FLARE_TOP_URL` would leak into clap-read tests); the help text names each variable. |
 | serde_json | 1.x | none | `/v1/models` only; read through `Value`, no serde derive. |
 | signal-hook | 0.3.x | `iterator` | One signal thread. 0.3.18 is the copy crossterm 0.29 already pulls in; 0.4.6 would add a second one [V]. Switch when crossterm does. |
 | jiff | 1.1.1 (Unlicense OR MIT) | `std`, `tz-system`, `tzdb-zoneinfo` | The header's local `HH:MM`. Two packages; `ZonedDateTime::now()` matched `date` under `TZ=Asia/Tokyo` [V]. Chosen over chrono (unmaintained, RUSTSEC-2026-0543, whose advisory recommends jiff). In a container without `/etc/localtime` it should read UTC [U]. |
@@ -1068,18 +1068,18 @@ The flags are modelled on `flare parallax` (`--url`, an interval, a plain-text m
 
 | Flag | Meaning |
 |---|---|
-| `--url` | Flare base URL. Default `http://127.0.0.1:8000`; `host:port`, trailing `/` and `/v1` are accepted; `https://` is refused with a hint; user and password are stripped from anything displayed. |
-| `--interval` | Seconds between samples, decimals allowed. Default 1.0. Below 0.2 is a usage error (exit 2) that names the minimum. Values under 0.5 load a server that has two HTTP workers; `--help` says so. |
-| `--gpu` | Repeatable. Limits GPU panels to these GPUs: NVML index, UUID prefix or PCI bus id. Default all. An unmatched selector shows a muted line listing the available GPUs. |
+| `--url` | Flare base URL. Default `http://127.0.0.1:8000`; `host:port`, a bracketed IPv6 host, a path prefix, trailing `/` and `/v1` are accepted; a missing port means 80, as in any `http://` URL; `https://` is refused with a port-forward hint; a user and password are dropped, so they are never displayed or sent. |
+| `--interval` | Seconds between samples, decimals allowed. Default 1.0. Below 0.2 or above 3600 is a usage error (exit 2) that names the limit. Values under 0.5 load a server that has two HTTP workers; `--help` says so. |
+| `--gpu` | Repeatable. Limits GPU panels to these GPUs. Digits only are an NVML index; `[domain:]bus:device.function` in hex is a PCI bus id (shown as `nvidia-smi` does, `00000000:65:00.0`); other letters, digits and `-` are a UUID prefix. Default all. An unmatched selector shows a muted line listing the available GPUs. Conflicts with `--no-gpu`. |
 | `--no-gpu` | Skip NVML and the GPU page; it is not listed. |
 | `--color` | Section 2.8; `FLARE_TOP_COLOR` sets the same. `16` uses the terminal theme's own 16 ANSI colours, `never` is Mono. |
 | `--theme` | Section 2.8; `FLARE_TOP_THEME` sets the same. `terminal` (default): the terminal's own background and foreground, Flare's colours for series, states and chips. `flare`: Flare's navy canvas painted on every cell (TrueColor and 256 colours; at 16 colours and in Mono it acts as `terminal`). |
 | `--once` | Poll every source twice, one interval apart, print one plain-text report of every figure, exit. No terminal UI. Exit 1 if no essential source (Flare, GPU) produced a sample; with `--no-gpu`, if Flare failed. `--verbose` appends the diagnostics block. |
-| `--demo[=GPUS]` | Synthetic Flare and GPUs (default 2; with 2 or more, the last one is throttling), deterministic; works with the TUI, `--once` and `--snapshot`. No Flare, GPU or NVML needed. `--demo=12` previews the many-GPU layouts. |
-| `--snapshot WxH` | Render one frame of live data (or `--demo`) at that size and exit. Plain text on stdout, or with `--out FILE` a file whose extension picks the format: `.txt`, `.ans` (ANSI colour) or `.svg` (a small built-in writer over the ratatui `Buffer`; needs no tool outside Rust). This produces the README images and the golden files. |
+| `--demo[=GPUS]` | Synthetic Flare and GPUs (default 2, at most 64; the count needs `=`; with 2 or more, the last one is throttling), deterministic; works with the TUI, `--once` and `--snapshot`. No Flare, GPU or NVML needed. `--demo=12` previews the many-GPU layouts. |
+| `--snapshot WxH` | Render one frame of live data (or `--demo`) at that size and exit; each side 1 to 1000, conflicts with `--once`. Plain text on stdout, or with `--out FILE` a file whose extension picks the format: `.txt`, `.ans` (ANSI colour) or `.svg` (a small built-in writer over the ratatui `Buffer`; needs no tool outside Rust). This produces the README images and the golden files. |
 | `--version`, `--help` | |
 
-Environment: `FLARE_TOP_URL` (the flag overrides it), `FLARE_TOP_API_KEY` (never accepted on the command line), `FLARE_TOP_COLOR`, `FLARE_TOP_THEME`, `NO_COLOR`, `COLORTERM`, `TERM`. Precedence is flags, then environment, then defaults. The TUI needs stdin and stdout to be TTYs; otherwise flare-top prints the `--once` report. The hidden crash switch for the terminal-restore test is an environment variable read only in debug builds, not a flag.
+Environment: `FLARE_TOP_URL` (the flag overrides it), `FLARE_TOP_API_KEY` (never accepted on the command line), `FLARE_TOP_COLOR`, `FLARE_TOP_THEME`, `NO_COLOR`, `COLORTERM`, `TERM`. Precedence is flags, then environment, then defaults. An empty variable counts as unset; an invalid or non-UTF-8 value of a `FLARE_TOP_*` variable is a usage error (exit 2) naming the variable, unless the matching flag is given. The TUI needs stdin and stdout to be TTYs; otherwise flare-top prints the `--once` report. The hidden crash switch for the terminal-restore test is an environment variable read only in debug builds, not a flag.
 
 Exit codes: 0 normal; 1 `--once` read nothing essential, or a runtime error; 2 usage error (clap); 101 panic on the UI thread.
 
@@ -1149,9 +1149,9 @@ If a source cannot be read its section is replaced by one line with the reason (
 | Snapshots | `insta` text snapshots of `--demo` at 160x48 and 80x24, one SVG golden, plus explicit fg/bg assertions on chosen cells (`insta` text drops colour) | `tests/render.rs`, `tests/snapshots/` |
 | Frame bytes | one `write(2)` per steady frame bracketed by `2026h`/`2026l`; under 8 KB per steady 160x48 frame; first frames at 160x48 and a 300x80 resize; under Mono and `NO_COLOR` no `ESC[;m` and reverse and bold survive (each `NO_COLOR` case in a child process, because crossterm memoizes the variable) | `tests/render.rs` |
 | Contract | every registered panel's `needs()` and `needs_facts()` are produced by some registered source or derived metric | `tests/contract.rs` |
-| Layering | `src/model` mentions none of `ratatui`, `crossterm`, `ureq`, `nvml_wrapper`; `src/ui` none of `ureq`, `nvml_wrapper`, `flare`; `src/flare` not `nvml_wrapper`; only `src/gpu/nvml.rs` imports it; only `app/draw.rs` imports `flare::status`; `gpu/nvml.rs` has no `.set_`, `.reset_`, `.clear_` call and no `mut Device` | `tests/layering.rs` |
+| Layering | `src/model` mentions none of `ratatui`, `crossterm`, `ureq`, `nvml_wrapper`; `src/ui` none of `ureq`, `nvml_wrapper`, `crate::flare`, `crate::gpu`; comments are ignored and a directory that does not exist yet passes; `src/flare` not `nvml_wrapper`; only `src/gpu/nvml.rs` imports it; only `app/draw.rs` imports `flare::status`; `gpu/nvml.rs` has no `.set_`, `.reset_`, `.clear_` call and no `mut Device` | `tests/layering.rs` |
 | Extension | recipes B and C compile and run against the real traits | `tests/extension.rs` |
-| Command line | precedence (flag, environment, default); URL normalisation (`host:port`, trailing slash, `/v1`, `https` refused, user and password stripped); `--interval` bounds; `--gpu` selector matching and the unmatched message; exit codes with a stopped stub listener, with `--no-gpu`, and for usage errors | `tests/cli.rs` |
+| Command line | precedence (flag, environment, default; empty and non-UTF-8 variables), parsed with an injected environment; URL normalisation (`host:port`, IPv6, prefix, trailing slash, `/v1`, `https` refused, user and password dropped); `--interval`, `--demo` and `--snapshot` bounds; `--gpu` selector classification; `--gpu` selector matching and the unmatched message; exit codes with a stopped stub listener, with `--no-gpu`, and for usage errors | `tests/cli.rs` |
 | `--once` | exit 1 when no essential source answered; the report contains every `needs()` label | `tests/cli.rs` |
 | Source seam | `FlareSource` takes a `Fetch` closure; fixtures and `--demo` feed it. NVML logic is tested through the pure decoders and `GpuFrame` generator only. Fault cases: a `TcpListener` fake that refuses, black-holes, truncates or answers 404 | `flare/` tests |
 | NVML | Real calls need hardware: a manual checklist in the pull request plus `--demo` | manual |
@@ -1167,12 +1167,12 @@ If a source cannot be read its section is replaced by one line with the reason (
   - `cargo test --locked` on x86_64 and aarch64 (a native arm runner; the label `ubuntu-24.04-arm` exists in GitHub's docs, and the first M0 run confirms it for this repo)
   - `cargo build --release --locked`
   - `cargo build --no-default-features` (the no-NVML build)
-  - MSRV job `cargo +1.88 check --locked`
-  - `tests/pty.sh`, and `tests/cpu.sh` as an advisory step
-  - `cargo-deny` (advisories, licences, bans: it covers the vulnerability audit and keeps LGPL crates and `chrono` out)
-  - layering and no-Python checks: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in `README.md` and `docs/`
-  - `zizmor` (`zizmorcore/zizmor-action`) with no findings; the action defaults to `advanced-security: true`, which uploads SARIF and needs `security-events: write`, so set `advanced-security: false` to keep `contents: read` [V]
-  - action-lock check: re-run the lock tool and fail on a diff
+  - MSRV job `cargo +1.88 check --all-targets --locked`
+  - `tests/pty.sh`, and `tests/cpu.sh` as an advisory step (from M0b)
+  - `cargo-deny` (advisories, licences, bans, sources; `deny.toml`): it covers the vulnerability audit and keeps copyleft crates, `chrono` and `openssl` out. It is installed with `cargo install --locked cargo-deny@0.22.3`, because `EmbarkStudios/cargo-deny-action` builds a Docker image whose base is not pinned, which `actions.lock` cannot cover [V]
+  - no-Python check: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in `README.md`, `CONTRIBUTING.md` and `docs/`, skipping this design record (the layering rules run inside `cargo test`)
+  - `zizmor` (`zizmorcore/zizmor-action`, zizmor pinned to 1.33.1) with no findings; the action defaults to `advanced-security: true`, which uploads SARIF and needs `security-events: write`, so set `advanced-security: false` to keep `contents: read` [V]. zizmor accepts tag-pinned `uses:` when `actions.lock` covers them; without the lockfile it requires hash pins [V]
+  - action-lock check: `gh actions-lock --verify` (the extension pinned with `gh extension install github/gh-actions-lock --pin v0.5.1`), which fails when the lockfile is incomplete or a pin would be rejected
 - Hygiene: pin every action to a release tag and lock with `gh actions-lock` (writes `.github/workflows/actions.lock`; re-run after any `uses:` change); `.github/dependabot.yml` for `cargo` and `github-actions`, weekly. Dependabot bumps change `uses:` pins but cannot regenerate the lock, so those pull requests fail the action-lock check until someone re-runs the tool; `CONTRIBUTING.md` says so. Commit `Cargo.lock`.
 - Release job on `v*` tags, added in M7 only if the owner then chooses to publish binaries (decision 15): gnu targets for x86_64 and aarch64, built on the oldest practical runner for the glibc floor. Until then the install path is `cargo install --git`.
 - Clippy `disallowed-methods` (in `clippy.toml`, exact paths, section 6) forbids every `Device` setter and non-GET `ureq` call, keeping the read-only promise.
@@ -1185,11 +1185,11 @@ Each milestone is a small, reviewable pull request that ends with something to s
 
 | # | Milestone | Demo |
 |---|---|---|
-| M0a | Crate (lib + thin bin), `Cargo.toml`, lints, `clippy.toml`, `cli.rs`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, layering and no-Python checks, MSRV), PR template | CI green on an empty UI |
+| M0a | Crate (lib + thin bin), `Cargo.toml` (clap only), lints, `clippy.toml`, `cli.rs` with `tests/cli.rs`, `tests/layering.rs`, `deny.toml`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, no-Python check, MSRV), PR template, `CONTRIBUTING.md` | CI green on an empty UI |
 | M0b | `app/terminal.rs` (guard, `FrameWriter`, panic hook, signal thread, input thread), header and tabs, `tests/pty.sh` | `flare-top` shows the header, quits on `q`; `kill -TERM` and a forced panic leave the terminal clean |
-| M1 | `model/` (Metric, Batch, Source, runner, Series, Store, Alarm, Derived), `flare/` (scanner, `metrics.rs`, fetch, `FlareSource`), ledger lines, UNREACHABLE and recovery, fixture and parser tests, **`tests/extension.rs` as the compile gate for the plug-in types** | Live numbers against a real Flare; stop it and the header turns UNREACHABLE, start it and it recovers with no spike |
+| M1 | `model/` (Metric, Batch, Source, runner, Series, Store, Alarm, Derived), `flare/` (scanner, `metrics.rs`, fetch, `FlareSource`), `ureq` and its `disallowed-methods` entries, ledger lines, UNREACHABLE and recovery, fixture and parser tests, **`tests/extension.rs` as the compile gate for the plug-in types** | Live numbers against a real Flare; stop it and the header turns UNREACHABLE, start it and it recovers with no spike |
 | M2 | Theme (`terminal` and `flare` looks, `--theme`) and depth detection, `Glyphs` with charset detection, plot and meter widgets, `Panel`, `PanelFrame`, `plan()`, Overview 2x2 grid, compact mode, hint bar, `--demo`, `--snapshot` (text, ANSI, SVG), render and snapshot tests | `flare-top --demo` at 160x48 and 80x24 looks like Flare, no hardware needed |
-| M3 | `gpu/`: `GpuBackend`, `GpuSource`, `GpuBand`, GPU page with plots and process table, throttle decode, `--gpu`, `--no-gpu`, NVML-absent line | Flare and GPUs together, live; run in a container without NVML to see the message |
+| M3 | `gpu/`: `nvml-wrapper`, the `nvml` feature and the `Device` setters in `disallowed-methods`, `GpuBackend`, `GpuSource`, `GpuBand`, GPU page with plots and process table, throttle decode, `--gpu`, `--no-gpu`, NVML-absent line | Flare and GPUs together, live; run in a container without NVML to see the message |
 | M4 | Server page: requests (with parked and rejected), latency (`Agg::Buckets`, `Window::quantile`), engine, KV bar, prefix and host caches, offload, engram, first-response median, Flare process; every const of the fixture | Panels appear and hide against different Flare versions: the owner's pre-`v0.7.5` build hides the latency panel and the exact KV figures, `v0.7.7` shows them all |
 | M5 | `?` help with diagnostics, pause, reset, stale dimming, `↻ restarted`, alarms and tab markers, `--once` (and `--verbose`), non-TTY fallback, `NO_COLOR`, 256 and 16-colour looks | `flare-top --once \| less`; light-terminal and `NO_COLOR` runs |
 | M6 | PCIe lane, `gpu/unified.rs` and unified-memory display, capability cache, many-GPU ladder, aarch64 CI | PCIe rates appear; `--demo` and unit tests show the unified-memory card. No GB10, Jetson or multi-GPU box is available (decision 17), so the README marks the unified-memory path untested on real hardware |

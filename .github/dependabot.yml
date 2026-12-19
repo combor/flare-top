@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  # A bump changes a `uses:` pin but cannot regenerate actions.lock, so its pull
+  # request fails the "Action lock" job until someone runs `gh actions-lock` on
+  # the branch (CONTRIBUTING.md).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

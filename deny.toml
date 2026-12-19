@@ -1,0 +1,41 @@
+# cargo-deny policy: run `cargo deny check` (CI does, on every pull request).
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail. Unmaintained and unsound crates fail too, anywhere
+# in the tree; an exception goes in `ignore` with its advisory id and a reason.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only: no copyleft (that also keeps LGPL crates out).
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { name = "chrono", reason = "unmaintained (RUSTSEC-2026-0543); jiff does the one job flare-top needs" },
+    { name = "openssl", reason = "Flare serves plain HTTP; no TLS stack is needed" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,29 @@
+[package]
+name = "flare-top"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A full-screen terminal monitor for a Flare inference server and its NVIDIA GPUs"
+license = "BSD-3-Clause"
+repository = "https://github.com/combor/flare-top"
+readme = "README.md"
+publish = false
+
+[dependencies]
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
