@@ -19,11 +19,15 @@ trap cleanup EXIT
 
 mkfifo "$work/in"
 exec {fd}<>"$work/in"
-script --quiet --return --flush --echo never \
+env TERM=xterm-256color script --quiet --return --flush --echo never \
   --command "stty cols 160 rows 48; exec $bin --demo" "$work/log" <&"$fd" >/dev/null 2>&1 &
 spid=$!
 sleep 2 # start-up and the demo's history backfill are not part of the steady state
-pid=$(pgrep -P "$spid")
+if ! pid=$(pgrep -P "$spid"); then
+  echo "flare-top is not running; its output was:" >&2
+  cat -v "$work/log" >&2
+  exit 1
+fi
 
 # utime + stime in clock ticks: fields 14 and 15 of /proc/PID/stat, counted
 # after the "(comm)" field, which may contain spaces.
