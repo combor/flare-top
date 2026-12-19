@@ -56,7 +56,7 @@ The earlier spec (`git show HEAD:HANDOVER.md`) is the baseline for the metric ta
 | Highlight rejected or cancelled counts above 0 | Highlight the 60 s delta, with the lifetime total beside it in muted text (`since start 3`) | A lifetime total above 0 would stay highlighted for days after one old event (section 2.11) |
 | Memory used and total, v2 query | `used` from `memory_info()` (what `nvidia-smi` shows); `reserved` in the GPU detail | `nvml-wrapper` 0.13 calls the v2 query only; `total - free` is `used + reserved` and reads 400 MiB higher on the test GPU [V] |
 | `--once`: non-zero if neither Flare nor NVML could be read | Same, defined by `Source::essential()` (Flare and the GPU source) | Without it a host-memory source would always succeed (section 7.1) |
-| One pull request | Stacked milestones M0a to M7, each demoable | Owner decision, section 10 |
+| One pull request | Stacked milestones M0a to M7, each demoable, committed directly to `main` | Owner decisions 1 and 19, section 10 |
 | (not stated) | Draw to stdout; `--demo`, `--snapshot`, `--color`, `--theme` | Hardware-free runs, screenshots |
 
 ---
@@ -1154,7 +1154,7 @@ If a source cannot be read its section is replaced by one line with the reason (
 | Command line | precedence (flag, environment, default; empty and non-UTF-8 variables), parsed with an injected environment; URL normalisation (`host:port`, IPv6, prefix, trailing slash, `/v1`, `https` refused, user and password dropped); `--interval`, `--demo` and `--snapshot` bounds; `--gpu` selector classification; `--gpu` selector matching and the unmatched message; exit codes with a stopped stub listener, with `--no-gpu`, and for usage errors | `tests/cli.rs` |
 | `--once` | exit 1 when no essential source answered; the report contains every `needs()` label | `tests/cli.rs` |
 | Source seam | `FlareSource` takes a `Fetch` closure; fixtures and `--demo` feed it. NVML logic is tested through the pure decoders and `GpuFrame` generator only. Fault cases: a `TcpListener` fake that refuses, black-holes, truncates or answers 404 | `flare/` tests |
-| NVML | Real calls need hardware: a manual checklist in the pull request plus `--demo` | manual |
+| NVML | Real calls need hardware: a manual checklist in the milestone commit message plus `--demo` | manual |
 | Terminal restore | A shell script using util-linux `script`: run the debug binary with `--demo`, send SIGTERM and assert the output ends `ESC[?1049l` plus show-cursor, once; panic on the UI thread; panic in a source thread (no panic text between `?1049h` and `?1049l`). The crash switch is an environment variable read only under `cfg(debug_assertions)`. | `tests/pty.sh` |
 | CPU | `--demo` in a pty for 30 s, CPU from `/proc/<pid>/stat`; no Python | `tests/cpu.sh` (advisory in CI) |
 
@@ -1181,11 +1181,11 @@ If a source cannot be read its section is replaced by one line with the reason (
 
 ## 9. Milestones
 
-Each milestone is a small, reviewable pull request that ends with something to show. M0a to M2 already give a Flare-look tool without a GPU. The README grows with each milestone (what exists, how to run it); `HANDOVER.md` is deleted in the last one.
+Each milestone is a small, reviewable commit (or a few) on `main` that ends with something to show; there are no feature branches or pull requests (decision 19). M0a to M2 already give a Flare-look tool without a GPU. The README grows with each milestone (what exists, how to run it); `HANDOVER.md` is deleted in the last one.
 
 | # | Milestone | Demo |
 |---|---|---|
-| M0a | Crate (lib + thin bin), `Cargo.toml` (clap only), lints, `clippy.toml`, `cli.rs` with `tests/cli.rs`, `tests/layering.rs`, `deny.toml`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, no-Python check, MSRV), PR template, `CONTRIBUTING.md` | CI green on an empty UI |
+| M0a | Crate (lib + thin bin), `Cargo.toml` (clap only), lints, `clippy.toml`, `cli.rs` with `tests/cli.rs`, `tests/layering.rs`, `deny.toml`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, no-Python check, MSRV), `CONTRIBUTING.md` | CI green on an empty UI |
 | M0b | `app/terminal.rs` (guard, `FrameWriter`, panic hook, signal thread, input thread), header and tabs, `tests/pty.sh` | `flare-top` shows the header, quits on `q`; `kill -TERM` and a forced panic leave the terminal clean |
 | M1 | `model/` (Metric, Batch, Source, runner, Series, Store, Alarm, Derived), `flare/` (scanner, `metrics.rs`, fetch, `FlareSource`), `ureq` and its `disallowed-methods` entries, ledger lines, UNREACHABLE and recovery, fixture and parser tests, **`tests/extension.rs` as the compile gate for the plug-in types** | Live numbers against a real Flare; stop it and the header turns UNREACHABLE, start it and it recovers with no spike |
 | M2 | Theme (`terminal` and `flare` looks, `--theme`) and depth detection, `Glyphs` with charset detection, plot and meter widgets, `Panel`, `PanelFrame`, `plan()`, Overview 2x2 grid, compact mode, hint bar, `--demo`, `--snapshot` (text, ANSI, SVG), render and snapshot tests | `flare-top --demo` at 160x48 and 80x24 looks like Flare, no hardware needed |
@@ -1197,11 +1197,11 @@ Each milestone is a small, reviewable pull request that ends with something to s
 
 ### 9.1 Done when
 
-Carried over from the earlier spec, and checked in the last pull request:
+Carried over from the earlier spec, and checked in the last milestone (M7):
 - `cargo test`, `cargo clippy` and `cargo fmt --check` pass locally and in CI, and the zizmor job is clean.
 - Against a running Flare server on an NVIDIA GPU: the full-screen view shows every section; its figures move under load; `--once` prints a full report; stopping Flare shows UNREACHABLE without exiting, and starting it again recovers.
-- The README replaces its "being built" line with usage documentation, and `HANDOVER.md` is deleted in the same pull request.
-- The pull request description lists what was tested by hand (the NVML checklist: a discrete GPU, a multi-GPU box if available, NVML absent, a throttling GPU) and anything left out. `.github/pull_request_template.md` carries this list.
+- The README replaces its "being built" line with usage documentation, and `HANDOVER.md` is deleted in the same commit.
+- Each milestone commit message lists what was tested by hand (the NVML checklist: a discrete GPU, a multi-GPU box if available, NVML absent, a throttling GPU) and anything left out. `CONTRIBUTING.md` carries this list.
 
 ---
 
@@ -1211,7 +1211,7 @@ The owner answered each question on 2026-12-19. The design follows these answers
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | Delivery: one pull request (as the earlier spec said) or stacked milestones M0a to M7? | Stacked milestones. Each is reviewable and demoable (section 9). |
+| 1 | Delivery: one pull request (as the earlier spec said) or stacked milestones M0a to M7? | Stacked milestones. Each is reviewable and demoable (section 9), and is committed directly to `main` (decision 19). |
 | 2 | Tabs (Overview, GPU, Server) or everything on one screen? | Tabs. Overview is Flare's own look with a GPU band; detail pages avoid the 160x48 crush. |
 | 3 | Header text: a ` FLARE ` chip plus `/ TOP` (Flare's own says `/ HELIOS`), or a plain title? | Plain title: `flare-top` in bold cyan, no ` FLARE ` chip, so it never looks like an NVIDIA product. The README keeps its "not affiliated with or endorsed by NVIDIA" line (sections 2.2 to 2.4, 7.3). |
 | 4 | Default interval 1.0 s or Flare's own 0.5 s? | 1.0 s. A remote scrape is 50 KB or more on a two-worker server; 1 s gives a 2 s rate window of 2 to 3 samples. `--interval 0.5` works. |
@@ -1229,6 +1229,7 @@ The owner answered each question on 2026-12-19. The design follows these answers
 | 16 | Which Flare release to pin and test against? | `v0.7.7` (`7af4768`), the latest release on 2026-12-19. It only adds metrics over the studied commit (latency histograms, parked requests, admission rejections), which the Server page uses (sections 3.1, 3.2). The owner's installed build (`0.7.4.r20261214.g15547d8`, between `v0.7.4` and `v0.7.5`) hides the latency panel and the exact KV figures until Flare is updated. |
 | 17 | Hardware for validation: does the owner have a GB10, a Jetson or a multi-GPU box? | None. The unified-memory path (M6) is built from NVML's documented behaviour and tested with unit tests and `--demo`; the README marks it untested on real hardware. The multi-GPU layouts are checked with `--demo` only. |
 | 18 | GPU memory figure: `used` (matches `nvidia-smi` and nvtop) or `total - free` (includes driver-reserved memory)? | `used`, with `reserved` in the GPU detail. |
+| 19 | Branches and pull requests, or commits straight to `main`? | Straight to `main`: no feature branches and no pull requests (owner instruction). CI runs on every push to `main`; Dependabot still opens its own pull requests. |
 
 ---
 
