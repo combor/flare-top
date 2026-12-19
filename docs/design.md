@@ -36,7 +36,7 @@ Non-goals: several hosts or a cluster; storing history beyond what is on screen;
 
 ### 1.4 Where this design departs from the earlier spec
 
-The earlier spec (`git show HEAD:HANDOVER.md`) is the baseline for the metric table, CLI, failure behaviour, tests and CI. These are the departures, each justified in the section noted. This table and Appendix B are review material: they stay out of the repository docs, which describe the current state only.
+The earlier spec (`git show c28e718:HANDOVER.md`; the file is not tracked after that commit) is the baseline for the metric table, CLI, failure behaviour, tests and CI. These are the departures, each justified in the section noted. This table and Appendix B are review material: they stay out of the repository docs, which describe the current state only.
 
 | Earlier spec | This design | Why |
 |---|---|---|
@@ -1170,7 +1170,7 @@ If a source cannot be read its section is replaced by one line with the reason (
   - MSRV job `cargo +1.88 check --all-targets --locked`
   - `tests/pty.sh`, and `tests/cpu.sh` as an advisory step (from M0b)
   - `cargo-deny` (advisories, licences, bans, sources; `deny.toml`): it covers the vulnerability audit and keeps copyleft crates, `chrono` and `openssl` out. It is installed with `cargo install --locked cargo-deny@0.22.3`, because `EmbarkStudios/cargo-deny-action` builds a Docker image whose base is not pinned, which `actions.lock` cannot cover [V]
-  - no-Python check: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in the repository's Markdown files, skipping this design record and `HANDOVER.md` (the layering rules run inside `cargo test`)
+  - no-Python check: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in the repository's Markdown files, skipping this design record (the layering rules run inside `cargo test`)
   - `zizmor` (`zizmorcore/zizmor-action`, zizmor pinned to 1.33.1) with no findings; the action defaults to `advanced-security: true`, which uploads SARIF and needs `security-events: write`, so set `advanced-security: false` to keep `contents: read` [V]. zizmor accepts tag-pinned `uses:` when `actions.lock` covers them; without the lockfile it requires hash pins [V]
   - action-lock check: `gh actions-lock --verify` (the extension pinned with `gh extension install github/gh-actions-lock --pin v0.5.1`), which fails when the lockfile is incomplete or a pin would be rejected
 - Hygiene: pin every action to a release tag and lock with `gh actions-lock` (writes `.github/workflows/actions.lock`; re-run after any `uses:` change); `.github/dependabot.yml` for `cargo` and `github-actions`, weekly. Dependabot bumps change `uses:` pins but cannot regenerate the lock, so those pull requests fail the action-lock check until someone re-runs the tool on their branch; a comment in `.github/dependabot.yml` says so. Commit `Cargo.lock`.
@@ -1181,7 +1181,7 @@ If a source cannot be read its section is replaced by one line with the reason (
 
 ## 9. Milestones
 
-Each milestone is a small, reviewable commit (or a few) on `main` that ends with something to show; there are no feature branches or pull requests (decision 19). M0a to M2 already give a Flare-look tool without a GPU. The README is written in M7, with usage and `--snapshot` images; `HANDOVER.md` is deleted in the same milestone.
+Each milestone is a small, reviewable commit (or a few) on `main` that ends with something to show; there are no feature branches or pull requests (decision 19). M0a to M2 already give a Flare-look tool without a GPU. The README is written in M7, with usage and `--snapshot` images. `HANDOVER.md` is the owner's goal note: it stays outside the repository and is never committed.
 
 | # | Milestone | Demo |
 |---|---|---|
@@ -1193,14 +1193,14 @@ Each milestone is a small, reviewable commit (or a few) on `main` that ends with
 | M4 | Server page: requests (with parked and rejected), latency (`Agg::Buckets`, `Window::quantile`), engine, KV bar, prefix and host caches, offload, engram, first-response median, Flare process; every const of the fixture | Panels appear and hide against different Flare versions: the owner's pre-`v0.7.5` build hides the latency panel and the exact KV figures, `v0.7.7` shows them all |
 | M5 | `?` help with diagnostics, pause, reset, stale dimming, `↻ restarted`, alarms and tab markers, `--once` (and `--verbose`), non-TTY fallback, `NO_COLOR`, 256 and 16-colour looks | `flare-top --once \| less`; light-terminal and `NO_COLOR` runs |
 | M6 | PCIe lane, `gpu/unified.rs` and unified-memory display, capability cache, many-GPU ladder, aarch64 CI | PCIe rates appear; `--demo` and unit tests show the unified-memory card. No GB10, Jetson or multi-GPU box is available (decision 17), so the README marks the unified-memory path untested on real hardware |
-| M7 | `--ascii`, block plots, README with `--snapshot` SVG images and usage, `docs/ARCHITECTURE.md`, `docs/ADDING-A-PANEL.md`, release workflow; delete `HANDOVER.md` | `cargo install --git https://github.com/combor/flare-top` |
+| M7 | `--ascii`, block plots, README with `--snapshot` SVG images and usage, `docs/ARCHITECTURE.md`, `docs/ADDING-A-PANEL.md`, release workflow | `cargo install --git https://github.com/combor/flare-top` |
 
 ### 9.1 Done when
 
 Carried over from the earlier spec, and checked in the last milestone (M7):
 - `cargo test`, `cargo clippy` and `cargo fmt --check` pass locally and in CI, and the zizmor job is clean.
 - Against a running Flare server on an NVIDIA GPU: the full-screen view shows every section; its figures move under load; `--once` prints a full report; stopping Flare shows UNREACHABLE without exiting, and starting it again recovers.
-- A README with usage documentation exists, and `HANDOVER.md` is deleted in the same commit.
+- A README with usage documentation exists.
 - Each milestone commit message lists what was tested by hand (the NVML checklist: a discrete GPU, a multi-GPU box if available, NVML absent, a throttling GPU) and anything left out.
 
 ---
@@ -1239,7 +1239,7 @@ The owner answered each question on 2026-12-19. The design follows these answers
 
 **Re-checked at the pinned `v0.7.7`** (`7af4768`, 2026-12-18) [V]: every quoted metric name in `metrics.rs` is a superset of `a0df39b`'s (nothing removed or renamed); the earlier spec's 59 names are present; `/metrics` still negotiates `?format=` (test `metrics_format_follows_query_then_ranked_accept_then_prometheus`); HTTP still runs on two tokio workers (`server.rs:815`); only `/health`, `/metrics` and `/v1/worker` sit outside the auth layer (`server.rs:1157-1160`); `/v1/models` still carries `root` and `flare.max_concurrency` (`models.rs:107`, `:227`); `touch_activity` is still called only from wake, idle-sleep, admission, speech and websocket paths, never from `/metrics` or `/v1/models`; the dashboard constants are unchanged (`dashboard.rs:49-58`). The owner's installed package `flare-inference-local 0.7.4.r20261214.g15547d8` was placed with `gh api repos/NVIDIA/hyperflare-inference/compare/v0.7.4...15547d8` (63 ahead) and `.../compare/15547d8...v0.7.5` (35 behind).
 
-Earlier spec: `git -C /home/combor/src/github.com/combor/flare-top show HEAD:HANDOVER.md`.
+Earlier spec: `git -C /home/combor/src/github.com/combor/flare-top show c28e718:HANDOVER.md`.
 
 **Flare source (paths under `$FLARE`)**
 
