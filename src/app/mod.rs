@@ -1,8 +1,8 @@
 //! The application: a resolved `Config` in, the terminal UI out.
 //!
-//! One UI thread owns all state. Input and signal threads send `Msg`s over one
-//! bounded channel; the loop blocks until a message or the next tick, and
-//! redraws only when something changed.
+//! One UI thread owns all state. Source, input and signal threads send `Msg`s
+//! over one bounded channel; the loop blocks until a message or the next tick,
+//! and redraws only when something changed.
 
 pub mod draw;
 pub mod terminal;
@@ -21,6 +21,9 @@ use ratatui::{
 
 use crate::{
     cli::{ColorChoice, Config, Mode, ThemeChoice},
+    feature::Feature,
+    flare,
+    model::{batch::SourceEvent, runner, source::Source, store::Store},
     ui::theme::{Depth, FLARE, Look, Theme, detect_depth},
 };
 
@@ -28,13 +31,12 @@ use terminal::Screen;
 
 /// Shortest time between two frames.
 const MIN_FRAME: Duration = Duration::from_millis(33);
-/// The redraw period when nothing else happens: the clock and, later, staleness.
+/// The redraw period when nothing else happens: the clock and the badge timer.
 const TICK: Duration = Duration::from_secs(1);
-/// Messages the channel holds before senders block.
+/// Messages the channel holds before sources drop samples.
 const CHANNEL: usize = 64;
 
 /// Everything the UI thread reacts to.
-#[derive(Debug)]
 pub enum Msg {
     /// A key press or repeat.
     Key(KeyEvent),
@@ -42,6 +44,14 @@ pub enum Msg {
     Resize(u16, u16),
     /// A signal or failed input asks the app to stop.
     Quit,
+    /// A poll result.
+    Source(SourceEvent),
+}
+
+impl From<SourceEvent> for Msg {
+    fn from(event: SourceEvent) -> Msg {
+        Msg::Source(event)
+    }
 }
 
 /// The wall clock for the header: local `HH:MM`. Tests pass a fixed one.
@@ -54,8 +64,10 @@ pub fn local_time() -> String {
 
 /// UI state, owned by the UI thread.
 pub struct App {
+    store: Store,
     authority: String,
-    interval: String,
+    interval: Duration,
+    interval_text: String,
     clock: Clock,
     theme: Theme,
     worker_panic: Option<String>,
@@ -63,11 +75,13 @@ pub struct App {
 }
 
 impl App {
-    /// An app for `config`, drawn with `theme`, reading the time from `clock`.
-    pub fn new(config: &Config, theme: Theme, clock: Clock) -> App {
+    /// An app for `config` over `store`, drawn with `theme`, reading the time from `clock`.
+    pub fn new(config: &Config, theme: Theme, clock: Clock, store: Store) -> App {
         App {
+            store,
             authority: config.url.authority().to_owned(),
-            interval: format!("every {} s", seconds(config.interval)),
+            interval: config.interval,
+            interval_text: format!("every {} s", seconds(config.interval)),
             clock,
             theme,
             worker_panic: None,
@@ -83,6 +97,10 @@ impl App {
                 false
             }
             Msg::Resize(..) => true,
+            Msg::Source(event) => {
+                self.store.ingest(event);
+                true
+            }
             Msg::Key(key) => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
@@ -98,6 +116,16 @@ impl App {
     /// Whether the user or a signal asked to stop.
     pub fn quit_requested(&self) -> bool {
         self.quit
+    }
+
+    /// Moves the store's clock to `now`: staleness and the badge timer.
+    pub fn advance(&mut self, now: Instant) {
+        self.store.advance(now);
+    }
+
+    /// The store.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
     /// Records the last panic on another thread, shown in the hint bar.
@@ -122,6 +150,12 @@ fn seconds(interval: Duration) -> String {
     }
 }
 
+/// Every module's contribution, in one explicit list.
+fn features(config: &Config) -> Vec<Feature> {
+    let api_key = config.api_key.as_ref().map(|key| key.expose().to_owned());
+    vec![flare::feature(&config.url, api_key)]
+}
+
 /// Runs flare-top; the exit code follows docs/design.md section 7.1.
 pub fn run(config: &Config) -> ExitCode {
     if let Some(flag) = unbuilt(config) {
@@ -141,8 +175,22 @@ pub fn run(config: &Config) -> ExitCode {
     // Colour decisions are made here, not by crossterm: under NO_COLOR it would
     // otherwise emit resets that cancel bold and reverse.
     ratatui::crossterm::style::force_color_output(true);
-    let mut app = App::new(config, Theme::resolve(&FLARE, depth, look), local_time);
-    match monitor(&mut app) {
+
+    let mut sources: Vec<Box<dyn Source>> = Vec::new();
+    let (mut derived, mut alarms) = (Vec::new(), Vec::new());
+    for feature in features(config) {
+        sources.extend(feature.sources);
+        derived.extend(feature.derived);
+        alarms.extend(feature.alarms);
+    }
+    let store = Store::new(config.interval, derived, alarms);
+    let mut app = App::new(
+        config,
+        Theme::resolve(&FLARE, depth, look),
+        local_time,
+        store,
+    );
+    match monitor(&mut app, sources, config.interval) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => fail(&format!("terminal error: {err}")),
     }
@@ -187,12 +235,18 @@ fn forced_depth(color: ColorChoice) -> Option<Depth> {
     }
 }
 
-fn monitor(app: &mut App) -> io::Result<()> {
+fn monitor(app: &mut App, sources: Vec<Box<dyn Source>>, interval: Duration) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(CHANNEL);
     terminal::install_panic_hook();
     terminal::spawn_signals(tx.clone())?;
     let mut screen = Screen::enter()?;
-    terminal::spawn_input(tx)?;
+    terminal::spawn_input(tx.clone())?;
+    // Each handle stops its source's thread when dropped, at the end of this function.
+    let _handles = sources
+        .into_iter()
+        .map(|source| runner::spawn(source, interval, tx.clone()))
+        .collect::<io::Result<Vec<_>>>()?;
+    drop(tx);
     let result = event_loop(&mut screen, app, &rx);
     drop(screen);
     result
@@ -204,6 +258,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, rx: &Receiver<Msg>) -> io::Res
     let mut next_tick = Instant::now() + TICK;
     while !app.quit_requested() {
         if dirty && last_draw.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
+            app.advance(Instant::now());
             app.set_worker_panic(terminal::last_panic());
             screen.draw(|frame| app.view(frame))?;
             if last_draw.is_none() {

@@ -1,7 +1,18 @@
 # CI lints test code too (`--all-targets`).
 allow-unwrap-in-tests = true
 
-# The read-only promise is enforced with `disallowed-methods`, one exact path per
-# entry: the `ureq` write calls arrive with `ureq` (M1) and the NVML `Device`
-# setters with `nvml-wrapper` (M3). Paths into crates that are not dependencies
-# yet would only produce "does not refer to a reachable function" warnings.
+# flare-top only reads: every HTTP call that could change something is banned,
+# one exact path per entry (wildcards are not supported). The NVML `Device`
+# setters join when `nvml-wrapper` does.
+disallowed-methods = [
+    { path = "ureq::Agent::post", reason = "flare-top only sends GET requests" },
+    { path = "ureq::Agent::put", reason = "flare-top only sends GET requests" },
+    { path = "ureq::Agent::delete", reason = "flare-top only sends GET requests" },
+    { path = "ureq::Agent::patch", reason = "flare-top only sends GET requests" },
+    { path = "ureq::Agent::run", reason = "flare-top only sends GET requests" },
+    { path = "ureq::post", reason = "flare-top only sends GET requests" },
+    { path = "ureq::put", reason = "flare-top only sends GET requests" },
+    { path = "ureq::delete", reason = "flare-top only sends GET requests" },
+    { path = "ureq::patch", reason = "flare-top only sends GET requests" },
+    { path = "ureq::run", reason = "flare-top only sends GET requests" },
+]

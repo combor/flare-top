@@ -6,4 +6,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod feature;
+pub mod flare;
+pub mod model;
 pub mod ui;

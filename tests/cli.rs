@@ -435,3 +435,22 @@ fn usage_errors_exit_2() {
         assert!(out.stdout.is_empty(), "{args:?} {vars:?} wrote to stdout");
     }
 }
+
+#[test]
+fn the_api_key_comes_from_the_environment_only_and_is_hidden() {
+    let config = parse_with_env(&[], &[(env::API_KEY, "s3cret")]).unwrap();
+    let key = config.api_key.as_ref().expect("a key");
+    assert_eq!(key.expose(), "s3cret");
+    assert!(
+        !format!("{config:?}").contains("s3cret"),
+        "Debug hides the key"
+    );
+    assert_eq!(
+        parse_with_env(&[], &[(env::API_KEY, "")]).unwrap().api_key,
+        None
+    );
+    assert!(
+        parse(&["--api-key", "x"]).is_err(),
+        "there is no flag for it"
+    );
+}

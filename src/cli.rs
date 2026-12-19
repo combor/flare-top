@@ -30,6 +30,8 @@ pub mod env {
     pub const COLOR: &str = "FLARE_TOP_COLOR";
     /// Look; `--theme` overrides it.
     pub const THEME: &str = "FLARE_TOP_THEME";
+    /// Bearer key for `/v1/*`; never accepted as a flag.
+    pub const API_KEY: &str = "FLARE_TOP_API_KEY";
 }
 
 const HTTPS_HINT: &str = "https is not supported: flare-top speaks plain HTTP. \
@@ -53,6 +55,8 @@ pub struct Config {
     pub mode: Mode,
     /// Synthetic GPUs to simulate with `--demo`; `None` reads real Flare and GPUs.
     pub demo: Option<u16>,
+    /// Bearer key for `/v1/models`, from `FLARE_TOP_API_KEY` only.
+    pub api_key: Option<ApiKey>,
 }
 
 /// Which GPUs to show.
@@ -64,6 +68,23 @@ pub enum GpuChoice {
     Only(Vec<GpuSelector>),
     /// No GPUs and no NVML (`--no-gpu`).
     Off,
+}
+
+/// A Bearer key, sent only to `/v1/*`. `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// The key itself, for the `Authorization` header.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKey(hidden)")
+    }
 }
 
 /// What flare-top does once configured.
@@ -183,7 +204,8 @@ pub struct PciBusId {
     version,
     about = "A full-screen terminal monitor for a Flare inference server and its NVIDIA GPUs.",
     long_about = None,
-    after_help = "Empty environment variables count as unset. \
+    after_help = "FLARE_TOP_API_KEY: Bearer key for /v1/models (never a flag). \
+                  Empty environment variables count as unset. \
                   NO_COLOR selects no colour unless --color or FLARE_TOP_COLOR is given."
 )]
 struct Cli {
@@ -321,6 +343,7 @@ impl Cli {
             theme,
             mode,
             demo: self.demo,
+            api_key: env_value(env, env::API_KEY)?.map(ApiKey),
         })
     }
 }
