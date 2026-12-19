@@ -20,15 +20,16 @@ use ratatui::{
 };
 
 use crate::{
-    cli::{ColorChoice, Config, Mode, ThemeChoice},
+    cli::{ColorChoice, Config, GpuChoice, GpuSelector, Mode, ThemeChoice},
     demo,
     feature::Feature,
     flare,
+    gpu::{self, GpuInventory},
     model::{batch::SourceEvent, runner, source::Source, store::Store},
     snapshot,
     ui::{
         glyphs::{self, Glyphs},
-        panel::{Page, Panel, UiState},
+        panel::{KeyHint, Page, Panel, UiState},
         theme::{Depth, FLARE, Look, Theme, detect_depth},
     },
 };
@@ -83,6 +84,8 @@ pub struct App {
     theme: Theme,
     worker_panic: Option<String>,
     quit: bool,
+    /// Whether a GPU source runs (not `--no-gpu`, not `--demo=0`).
+    gpus: bool,
 }
 
 impl App {
@@ -112,6 +115,7 @@ impl App {
             theme,
             worker_panic: None,
             quit: false,
+            gpus: gpus_on(config),
         }
     }
 
@@ -125,6 +129,7 @@ impl App {
             Msg::Resize(..) => true,
             Msg::Source(event) => {
                 self.store.ingest(event);
+                self.select_gpu(0);
                 true
             }
             Msg::Key(key) => self.key(key),
@@ -150,7 +155,9 @@ impl App {
                 let index = c as usize - '1' as usize;
                 (index < pages.len()).then_some(index)
             }
-            _ => None,
+            KeyCode::Char('[') if self.ui.page == Page::GPU => return self.select_gpu(-1),
+            KeyCode::Char(']') if self.ui.page == Page::GPU => return self.select_gpu(1),
+            _ => return self.panel_key(key),
         };
         match page.and_then(|i| pages.get(i)) {
             Some(&page) if page != self.ui.page => {
@@ -159,6 +166,54 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    /// Offers the key to the current page's visible panels, in order, until one handles it.
+    fn panel_key(&mut self, key: KeyEvent) -> bool {
+        let page = self.ui.page;
+        let store = &self.store;
+        let ui = &mut self.ui;
+        self.panels
+            .iter_mut()
+            .filter(|p| p.place().page == page && p.visible(store))
+            .any(|p| p.on_key(key, ui))
+    }
+
+    /// Moves the GPU selection `step` places through the GPUs shown (0 keeps
+    /// it, or moves it onto a GPU that is shown); returns whether it changed.
+    fn select_gpu(&mut self, step: isize) -> bool {
+        let Some(inventory) = self.store.fact::<GpuInventory>() else {
+            return false;
+        };
+        let count = inventory.gpus.len();
+        if count == 0 {
+            return false;
+        }
+        let at = inventory
+            .gpus
+            .iter()
+            .position(|g| usize::from(g.index) == self.ui.gpu_selected)
+            .unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(count as isize) as usize;
+        let index = usize::from(inventory.gpus[next].index);
+        let changed = index != self.ui.gpu_selected;
+        self.ui.gpu_selected = index;
+        changed
+    }
+
+    /// The keys the current page's visible panels handle, for the hint bar.
+    pub fn panel_keys(&self) -> Vec<KeyHint> {
+        let mut keys: Vec<KeyHint> = Vec::new();
+        for panel in &self.panels {
+            if panel.place().page == self.ui.page && panel.visible(&self.store) {
+                for key in panel.keys() {
+                    if !keys.contains(key) {
+                        keys.push(*key);
+                    }
+                }
+            }
+        }
+        keys
     }
 
     /// The pages with a visible panel, Overview always first.
@@ -226,14 +281,31 @@ pub struct Parts {
     pub panels: Vec<Box<dyn Panel>>,
 }
 
+/// Whether `config` runs a GPU source: not with `--no-gpu` or `--demo=0`.
+fn gpus_on(config: &Config) -> bool {
+    config.gpus != GpuChoice::Off && config.demo != Some(0)
+}
+
 /// Collects every module's contribution from one explicit list.
 pub fn assemble(config: &Config) -> Parts {
-    let features: Vec<Feature> = if config.demo.is_some() {
-        vec![demo::feature()]
-    } else {
-        let api_key = config.api_key.as_ref().map(|key| key.expose().to_owned());
-        vec![flare::feature(&config.url, api_key)]
-    };
+    let mut features: Vec<Feature> = Vec::new();
+    match config.demo {
+        Some(_) => features.push(demo::feature()),
+        None => {
+            let api_key = config.api_key.as_ref().map(|key| key.expose().to_owned());
+            features.push(flare::feature(&config.url, api_key));
+        }
+    }
+    if gpus_on(config) {
+        let selectors: Vec<GpuSelector> = match &config.gpus {
+            GpuChoice::Only(selectors) => selectors.clone(),
+            GpuChoice::All | GpuChoice::Off => Vec::new(),
+        };
+        features.push(match config.demo {
+            Some(count) => demo::gpu_feature(count, selectors, config.interval),
+            None => gpu::feature(selectors, config.interval),
+        });
+    }
     let (mut sources, mut derived, mut alarms, mut panels) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for feature in features {

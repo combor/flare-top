@@ -13,7 +13,8 @@ use ratatui::{
 
 use crate::{
     flare::{self, Badge, prom::ScanStats},
-    model::{fmt, source::SourceError},
+    gpu,
+    model::{fmt, source::SourceError, store::Health},
     ui::{
         layout::{Request, plan},
         panel::{Cx, Panel},
@@ -102,20 +103,10 @@ fn header(app: &App, area: Rect, buf: &mut Buffer) -> bool {
     left.push(Span::raw("    "));
     let fixed = Line::from(left.clone()).width();
 
-    let (glyph, glyph_style) = match (&status.error, status.latency) {
-        (Some(_), _) => (app.glyphs.fail, theme.role(Role::Alert)),
-        (None, Some(_)) => (app.glyphs.ok, theme.role(Role::Ok)),
-        (None, None) => (app.glyphs.waiting, theme.role(Role::Accent)),
-    };
-    let mut right = vec![
-        Span::styled("flare ", muted),
-        Span::styled(glyph, glyph_style),
-    ];
-    if let Some(latency) = status.latency {
-        right.push(Span::styled(
-            format!(" {}", fmt::latency(latency.as_secs_f64())),
-            muted,
-        ));
+    let mut right = health_chip(app, "flare ", app.store.health(flare::source::NAME));
+    if app.gpus {
+        right.push(Span::styled(" · ", muted));
+        right.extend(health_chip(app, "nvml ", app.store.health(gpu::NAME)));
     }
     right.extend([
         Span::styled(" · ", muted),
@@ -143,6 +134,25 @@ fn header(app: &App, area: Rect, buf: &mut Buffer) -> bool {
         put(buf, area, area.width - line_width(&right), &right);
     }
     right_fits
+}
+
+/// `flare ● 12.0 ms`: a source's name, its state glyph and its last latency.
+fn health_chip(app: &App, name: &'static str, health: Health) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let muted = theme.role(Role::Muted);
+    let (glyph, style, latency) = match health {
+        Health::Pending => (app.glyphs.waiting, theme.role(Role::Accent), None),
+        Health::Ok { latency, .. } => (app.glyphs.ok, theme.role(Role::Ok), Some(latency)),
+        Health::Failing { .. } => (app.glyphs.fail, theme.role(Role::Alert), None),
+    };
+    let mut spans = vec![Span::styled(name, muted), Span::styled(glyph, style)];
+    if let Some(latency) = latency {
+        spans.push(Span::styled(
+            format!(" {}", fmt::latency(latency.as_secs_f64())),
+            muted,
+        ));
+    }
+    spans
 }
 
 fn badge(badge: Badge, theme: &Theme) -> Span<'static> {
@@ -271,6 +281,12 @@ fn hint_bar(app: &App, area: Rect, buf: &mut Buffer, show_interval: bool) {
     let mut left = vec![Span::raw(" ")];
     if app.pages().len() > 1 {
         left.extend([Span::styled("←→", key), Span::styled(" page   ", muted)]);
+    }
+    for hint in app.panel_keys() {
+        left.extend([
+            Span::styled(hint.keys, key),
+            Span::styled(format!(" {}   ", hint.what), muted),
+        ]);
     }
     left.extend([Span::styled("q", key), Span::styled(" quit", muted)]);
     let left = Line::from(left);

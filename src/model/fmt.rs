@@ -43,9 +43,31 @@ pub fn count(value: f64) -> String {
     }
 }
 
+const IEC: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+
 /// Bytes in IEC units, switching at 1024: `512 B`, `12.4 GiB`.
 pub fn bytes(value: f64) -> String {
-    scaled_unit(value, 1024.0, &["B", "KiB", "MiB", "GiB", "TiB", "PiB"])
+    scaled_unit(value, 1024.0, &IEC)
+}
+
+/// A part and its whole in the whole's IEC unit: `14.4/16.0 GiB`.
+pub fn bytes_of(part: f64, whole: f64) -> String {
+    if !part.is_finite() || !whole.is_finite() || part < 0.0 || whole < 0.0 {
+        return UNKNOWN.to_owned();
+    }
+    let (mut scale, mut unit) = (1.0, 0);
+    while whole / scale >= 1024.0 && unit + 1 < IEC.len() {
+        scale *= 1024.0;
+        unit += 1;
+    }
+    let show = |v: f64| {
+        if unit == 0 {
+            format!("{}", v.round())
+        } else {
+            plain3(round3(v / scale))
+        }
+    };
+    format!("{}/{} {}", show(part), show(whole), IEC[unit])
 }
 
 /// Bytes per second in SI units, switching at 1000: `120 MB/s`, `2.31 GB/s`.
@@ -186,6 +208,14 @@ mod tests {
         assert_eq!(bytes(2048.0), "2.00 KiB");
         assert_eq!(bytes(12.4 * 1024.0 * 1024.0 * 1024.0), "12.4 GiB");
         assert_eq!(bytes(-1.0), "—");
+        let gib = 1024.0 * 1024.0 * 1024.0;
+        assert_eq!(bytes_of(14.4 * gib, 16.0 * gib), "14.4/16.0 GiB");
+        assert_eq!(
+            bytes_of(4.0 * 1024.0 * 1024.0, 16311.0 * 1024.0 * 1024.0),
+            "0.00/15.9 GiB"
+        );
+        assert_eq!(bytes_of(300.0, 900.0), "300/900 B");
+        assert_eq!(bytes_of(f64::NAN, 1.0), "—");
         assert_eq!(byte_rate(999.0), "999 B/s");
         assert_eq!(byte_rate(120_000_000.0), "120 MB/s");
         assert_eq!(byte_rate(2.31e9), "2.31 GB/s");

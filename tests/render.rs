@@ -16,6 +16,7 @@ use flare_top::{
         fetch::{Fetch, Response},
         source::FlareSource,
     },
+    gpu::{self, GpuBackend, GpuError, GpuFrame, GpuInfo, Inventory, Want, source::GpuSource},
     model::{
         batch::{Batch, SourceEvent},
         runner::poll_once,
@@ -42,8 +43,9 @@ fn config(args: &[&str]) -> Config {
     Config::parse_from(argv, |_| None).expect("the arguments parse")
 }
 
+/// Flare's panels only, as with `--no-gpu`.
 fn app_with(depth: Depth, look: Look) -> App {
-    let config = config(&[]);
+    let config = config(&["--no-gpu"]);
     let store = Store::new(config.interval, flare::derived::derived(), Vec::new());
     App::new(
         &config,
@@ -79,7 +81,12 @@ fn live_app() -> App {
 
 /// The demo with two minutes of history, as `--demo --snapshot` draws it.
 fn demo_app(depth: Depth, look: Look) -> App {
-    let config = config(&["--demo"]);
+    demo_with(&["--demo"], depth, look)
+}
+
+/// The demo run with `args`, with two minutes of history.
+fn demo_with(args: &[&str], depth: Depth, look: Look) -> App {
+    let config = config(args);
     let mut parts = app::assemble(&config);
     let end = Instant::now() + Duration::from_secs(121);
     demo::backfill(&mut parts.sources, &mut parts.store, end, 121);
@@ -351,8 +358,14 @@ fn the_terminal_look_paints_only_the_tab_chip() {
 fn the_flare_look_paints_every_cell() {
     let navy = Color::Rgb(0x0D, 0x12, 0x1C);
     let cyan = Color::Rgb(0x54, 0xD6, 0xDF);
+    let track = Color::Rgb(0x32, 0x40, 0x50);
     let buf = render(&demo_app(Depth::TrueColor, Look::Flare), 160, 48);
-    assert!(cells(&buf).all(|c| c.bg == navy || c.bg == cyan));
+    assert!(cells(&buf).all(|c| c.bg == navy || c.bg == cyan || c.bg == track));
+    assert!(
+        cells(&buf).any(|c| c.bg == track),
+        "bar tracks are a background, not a glyph"
+    );
+    assert!(!screen(&buf).contains('░'));
     assert_eq!(
         cells(&buf).filter(|c| c.bg == cyan).count(),
         " Overview ".len()
@@ -480,4 +493,246 @@ fn a_steady_frame_is_one_small_write() {
         "a steady 160x48 frame is under 8 KB: {} bytes",
         steady[0]
     );
+}
+
+fn press(app: &mut App, code: KeyCode) -> bool {
+    app.update(Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+/// The demo on the GPU page.
+fn gpu_page(args: &[&str]) -> App {
+    let mut app = demo_with(args, Depth::Mono, Look::Terminal);
+    assert!(
+        press(&mut app, KeyCode::Char('2')),
+        "the GPU page is listed"
+    );
+    app
+}
+
+#[test]
+fn demo_gpu_page_at_160x48() {
+    insta::assert_snapshot!(snapshot::to_text(&render(&gpu_page(&["--demo"]), 160, 48)));
+}
+
+#[test]
+fn demo_gpu_page_at_80x24() {
+    insta::assert_snapshot!(snapshot::to_text(&render(&gpu_page(&["--demo"]), 80, 24)));
+}
+
+#[test]
+fn the_header_shows_nvml_health() {
+    let header = row(&render(&demo_app(Depth::Mono, Look::Terminal), 160, 48), 0);
+    assert!(
+        header.contains("flare ● 12.0 ms · nvml ● 1.00 ms · every 1.0 s   14:05"),
+        "{header:?}"
+    );
+}
+
+#[test]
+fn brackets_select_a_gpu_on_the_gpu_page() {
+    let mut app = demo_app(Depth::Mono, Look::Terminal);
+    assert!(!press(&mut app, KeyCode::Char(']')), "only on the GPU page");
+    press(&mut app, KeyCode::Char('2'));
+    let detail = |app: &App| {
+        let text = screen(&render(app, 160, 48));
+        ["╭ GPU 0 · ", "╭ GPU 1 · "]
+            .iter()
+            .position(|t| text.contains(t))
+    };
+    assert_eq!(detail(&app), Some(0));
+    assert!(press(&mut app, KeyCode::Char(']')));
+    assert_eq!(detail(&app), Some(1));
+    let text = screen(&render(&app, 160, 48));
+    assert!(text.contains("│ ▸ 1  UTIL"), "{text}");
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(detail(&app), Some(0), "wraps around");
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(detail(&app), Some(1));
+    let hint = row(&render(&app, 160, 48), 47);
+    assert!(
+        hint.starts_with(" ←→ page   [ ] gpu   ↑↓ scroll   q quit"),
+        "{hint:?}"
+    );
+}
+
+#[test]
+fn the_process_table_marks_flare_and_scrolls() {
+    let mut app = gpu_page(&["--demo=8"]);
+    let table = |app: &App| {
+        screen(&render(app, 100, 40))
+            .lines()
+            .filter(|l| l.contains(" flare ") || l.contains(" Xorg "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let rows = table(&app);
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| r.contains(" ▸ ") == r.contains("flare")),
+        "{rows:?}"
+    );
+    assert!(
+        screen(&render(&app, 100, 40)).contains(" more "),
+        "8 GPUs overflow"
+    );
+    assert!(press(&mut app, KeyCode::Down));
+    assert_ne!(table(&app), rows, "scrolled");
+    assert!(press(&mut app, KeyCode::Up));
+    assert_eq!(table(&app), rows);
+}
+
+#[test]
+fn no_gpu_means_no_band_no_tab_and_no_chip() {
+    for args in [&["--demo", "--no-gpu"][..], &["--demo=0"]] {
+        let buf = render(&demo_with(args, Depth::Mono, Look::Terminal), 160, 48);
+        assert!(
+            !row(&buf, 1).contains("GPU"),
+            "{args:?}: {:?}",
+            row(&buf, 1)
+        );
+        assert!(
+            !row(&buf, 0).contains("nvml"),
+            "{args:?}: {:?}",
+            row(&buf, 0)
+        );
+        assert!(!screen(&buf).contains("╭ GPU"), "{args:?}");
+    }
+}
+
+#[test]
+fn an_unmatched_gpu_selector_says_what_is_available() {
+    let buf = render(
+        &demo_with(&["--demo", "--gpu", "7"], Depth::Mono, Look::Terminal),
+        160,
+        48,
+    );
+    assert!(
+        screen(&buf).contains("\n no GPU matches --gpu 7 (available: 0, 1)"),
+        "{}",
+        screen(&buf)
+    );
+    assert!(
+        !row(&buf, 1).contains("GPU"),
+        "nothing to show on a GPU page"
+    );
+}
+
+#[test]
+fn one_selected_gpu_is_a_card() {
+    let text = screen(&render(
+        &demo_with(&["--demo=3", "--gpu", "2"], Depth::Mono, Look::Terminal),
+        160,
+        48,
+    ));
+    assert!(
+        text.contains("╭ GPU · NVIDIA RTX PRO 2000 Blackwell ─"),
+        "{text}"
+    );
+    assert!(text.contains("│ 2  UTIL "), "{text}");
+    assert!(
+        text.contains("│    SM 2400 MHz · P0 · PCIe Gen5 x8 · fan ")
+            && text.contains("% · sw thermal "),
+        "the last of three throttles:\n{text}"
+    );
+}
+
+#[test]
+fn many_gpus_fit_the_band() {
+    let five = screen(&render(
+        &demo_with(&["--demo=5"], Depth::Mono, Look::Terminal),
+        160,
+        48,
+    ));
+    assert!(five.contains("╭ GPUS · 5 ─"), "{five}");
+    assert!(five.contains("│ 4  UTIL "), "{five}");
+    let twelve = screen(&render(
+        &demo_with(&["--demo=12"], Depth::Mono, Look::Terminal),
+        160,
+        48,
+    ));
+    assert!(
+        twelve.contains("│ 12 GPUs   UTIL ") && twelve.contains("   1 need a look "),
+        "{twelve}"
+    );
+}
+
+/// A machine without the NVML library.
+struct Missing;
+
+impl GpuBackend for Missing {
+    fn inventory(&mut self) -> Result<Inventory, GpuError> {
+        Err(GpuError::NoLibrary)
+    }
+
+    fn read(&mut self, _gpus: &[GpuInfo], _want: Want) -> Result<GpuFrame, GpuError> {
+        Err(GpuError::NoLibrary)
+    }
+}
+
+#[test]
+fn without_nvml_the_band_says_why() {
+    let flare_only = config(&["--demo", "--no-gpu"]);
+    let config = config(&["--demo"]);
+    let mut parts = app::assemble(&flare_only);
+    let end = Instant::now() + Duration::from_secs(121);
+    demo::backfill(&mut parts.sources, &mut parts.store, end, 121);
+    let mut gpus = GpuSource::new(Missing, Vec::new(), config.interval);
+    parts.store.ingest(poll_once(&mut gpus));
+    parts.panels.extend(gpu::panels::panels());
+    parts
+        .panels
+        .sort_by_key(|p| (p.place().page.order, p.place().order));
+    let app = App::new(
+        &config,
+        Theme::resolve(&FLARE, Depth::Mono, Look::Terminal),
+        || "14:05".to_owned(),
+        parts.store,
+        parts.panels,
+    );
+    let buf = render(&app, 200, 48);
+    let text = screen(&buf);
+    assert!(
+        text.contains(
+            "\n GPU unavailable: libnvidia-ml.so.1 not found (no NVIDIA driver, or a container without NVIDIA_DRIVER_CAPABILITIES=utility)   (--no-gpu hides this)"
+        ),
+        "{text}"
+    );
+    assert!(row(&buf, 0).contains("nvml ✕"), "{:?}", row(&buf, 0));
+    assert!(!row(&buf, 1).contains("GPU"), "{:?}", row(&buf, 1));
+    assert!(text.contains("╭ GENERATION"), "Flare stays live");
+}
+
+#[test]
+fn every_gpu_layout_is_safe_at_every_size() {
+    let mut apps = Vec::new();
+    for args in [
+        &["--demo=1"][..],
+        &["--demo"],
+        &["--demo=8"],
+        &["--demo=12"],
+    ] {
+        apps.push(demo_with(args, Depth::TrueColor, Look::Flare));
+        apps.push(gpu_page(args));
+    }
+    for (width, height) in [
+        (160, 48),
+        (120, 35),
+        (80, 24),
+        (80, 20),
+        (64, 22),
+        (63, 21),
+        (40, 12),
+        (10, 3),
+        (1, 1),
+        (0, 0),
+    ] {
+        for app in &apps {
+            let text = screen(&render(app, width, height));
+            assert!(
+                !text.contains("NaN") && !text.contains("inf"),
+                "{width}x{height}:\n{text}"
+            );
+        }
+    }
 }

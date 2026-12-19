@@ -8,7 +8,12 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::model::{fmt, metric::Metric, series::HISTORY, store::Store};
+use crate::model::{
+    fmt,
+    metric::{Instance, Metric},
+    series::HISTORY,
+    store::Store,
+};
 
 use super::{
     frame::PanelFrame,
@@ -80,6 +85,8 @@ pub struct PlotPanel {
     needs: Vec<&'static Metric>,
     place: Place,
     floor: f64,
+    format: fn(f64) -> String,
+    selected_gpu: bool,
 }
 
 impl PlotPanel {
@@ -92,11 +99,41 @@ impl PlotPanel {
             needs,
             place,
             floor: 1.0,
+            format: fmt::sig3,
+            selected_gpu: false,
         }
     }
 
-    fn value(&self, store: &Store, series: &PlotSeries) -> String {
-        let value = fmt::known(store.latest(series.metric), fmt::sig3);
+    /// Formats the values and the peak with `format` instead of three
+    /// significant digits; `format` includes any unit.
+    pub fn format(mut self, format: fn(f64) -> String) -> PlotPanel {
+        self.format = format;
+        self
+    }
+
+    /// The y axis reaches at least `floor` (times 1.15), so a flat line near 0 stays low.
+    pub fn floor(mut self, floor: f64) -> PlotPanel {
+        self.floor = floor;
+        self
+    }
+
+    /// Plots the instance of the GPU selected on the GPU page instead of the whole metric.
+    pub fn for_selected_gpu(mut self) -> PlotPanel {
+        self.selected_gpu = true;
+        self
+    }
+
+    fn instance(&self, cx: &Cx<'_>) -> Instance {
+        if self.selected_gpu {
+            Instance::Index(u16::try_from(cx.ui.gpu_selected).unwrap_or(u16::MAX))
+        } else {
+            Instance::Whole
+        }
+    }
+
+    fn value(&self, cx: &Cx<'_>, series: &PlotSeries) -> String {
+        let latest = cx.store.latest_at(series.metric, &self.instance(cx));
+        let value = fmt::known(latest, self.format);
         if series.unit.is_empty() {
             value
         } else {
@@ -118,7 +155,7 @@ impl PlotPanel {
             }
             spans.push(Span::styled(series.metric.label, label));
             spans.push(Span::styled(if i == 0 { "  " } else { " " }, bold));
-            spans.push(Span::styled(self.value(cx.store, series), bold));
+            spans.push(Span::styled(self.value(cx, series), bold));
         }
         spans.push(Span::raw(" "));
         Line::from(spans)
@@ -144,13 +181,14 @@ impl Panel for PlotPanel {
 
     fn render(&self, cx: &Cx<'_>, area: Rect, buf: &mut Buffer) {
         let now = cx.store.now();
+        let instance = self.instance(cx);
         let columns = usize::from(area.width.saturating_sub(2)) * 2;
         let buckets: Vec<Vec<plot::Bucket>> = self
             .series
             .iter()
             .map(|s| {
                 cx.store
-                    .series(s.metric)
+                    .series_at(s.metric, &instance)
                     .map(|series| plot::plot_points(series, columns, now, HISTORY))
                     .unwrap_or_else(|| vec![plot::Bucket::default(); columns])
             })
@@ -162,7 +200,7 @@ impl Panel for PlotPanel {
         let mut frame = PanelFrame::new(self.title(cx)).time_axis();
         if let (Some(peak), true) = (peak, self.series.len() == 1) {
             frame = frame.top_right(Line::styled(
-                format!(" peak {} ", fmt::sig3(peak)),
+                format!(" peak {} ", (self.format)(peak)),
                 cx.theme.role(Role::Muted),
             ));
         }
@@ -184,7 +222,7 @@ impl Panel for PlotPanel {
                 let muted = cx.theme.role(Role::Muted);
                 Line::from(vec![
                     Span::styled(format!(" {} ", s.metric.label), muted),
-                    Span::styled(self.value(cx.store, s), cx.theme.role(Role::Text)),
+                    Span::styled(self.value(cx, s), cx.theme.role(Role::Text)),
                 ])
             })
             .collect()

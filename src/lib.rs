@@ -9,6 +9,7 @@ pub mod cli;
 pub mod demo;
 pub mod feature;
 pub mod flare;
+pub mod gpu;
 pub mod model;
 pub mod snapshot;
 pub mod ui;

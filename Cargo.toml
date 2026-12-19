@@ -13,8 +13,14 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+nvml-wrapper = { version = "0.13", optional = true }
 serde_json = "1"
 ureq = { version = "3.6", default-features = false }
+
+[features]
+default = ["nvml"]
+# Without it the GPU source reports that this build has no NVML support.
+nvml = ["dep:nvml-wrapper"]
 
 [dev-dependencies]
 insta = "1.49"

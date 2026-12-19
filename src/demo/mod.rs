@@ -1,16 +1,24 @@
-//! `--demo`: a synthetic Flare. It answers through the real scanner and
-//! `FlareSource`, so the demo exercises production code. The figures are a
-//! deterministic function of the sample number: prefill bursts, a wavy
-//! generation rate, steady speculative decoding.
+//! `--demo`: a synthetic Flare and synthetic GPUs. Flare answers through the
+//! real scanner and `FlareSource`, the GPUs through the real `GpuSource`, so
+//! the demo exercises production code. The figures are a deterministic
+//! function of the sample number: prefill bursts, a wavy generation rate,
+//! steady speculative decoding, busy GPUs of which the last (of two or more)
+//! is held back by a software thermal limit.
 
 use std::time::{Duration, Instant};
 
 use crate::{
+    cli::{GpuSelector, PciBusId},
     feature::Feature,
     flare::{
         self,
         fetch::{Fetch, Response},
         source::FlareSource,
+    },
+    gpu::{
+        self, GpuBackend, GpuError, GpuFrame, GpuInfo, GpuReading, Inventory, Want,
+        procs::{GpuProc, ProcKind},
+        source::GpuSource,
     },
     model::{
         batch::{Batch, SourceEvent},
@@ -21,10 +29,16 @@ use crate::{
 
 /// What the header shows as the address.
 pub const ADDRESS: &str = "demo";
-/// The latency the demo reports for backfilled samples.
+/// The latency the demo reports for backfilled Flare samples.
 const LATENCY: Duration = Duration::from_millis(12);
+/// The latency the demo reports for backfilled GPU samples.
+const GPU_LATENCY: Duration = Duration::from_millis(1);
 const MODELS: &str =
     r#"{"data":[{"id":"demo","root":"demo-model-8b","flare":{"max_concurrency":8}}]}"#;
+/// The name every demo GPU reports.
+const GPU_NAME: &str = "NVIDIA RTX PRO 2000 Blackwell";
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+const MIB: f64 = 1024.0 * 1024.0;
 
 /// Flare's feature around the synthetic source.
 pub fn feature() -> Feature {
@@ -34,6 +48,15 @@ pub fn feature() -> Feature {
 /// A `FlareSource` answered by the synthetic server.
 pub fn source() -> FlareSource {
     FlareSource::with_fetch(ADDRESS, fetch(), None)
+}
+
+/// The GPU feature around `gpus` synthetic GPUs.
+pub fn gpu_feature(gpus: u16, selectors: Vec<GpuSelector>, interval: Duration) -> Feature {
+    gpu::feature_with(Box::new(GpuSource::new(
+        DemoGpus::new(gpus),
+        selectors,
+        interval,
+    )))
 }
 
 /// Polls each source `samples` times, one simulated second apart, ending at
@@ -49,10 +72,15 @@ pub fn backfill(sources: &mut [Box<dyn Source>], store: &mut Store, end: Instant
         for source in sources.iter_mut() {
             let mut batch = Batch::default();
             let result = source.poll(&mut batch).map(|()| batch);
+            let latency = if source.name() == gpu::NAME {
+                GPU_LATENCY
+            } else {
+                LATENCY
+            };
             store.ingest(SourceEvent {
                 source: source.name(),
                 at,
-                latency: LATENCY,
+                latency,
                 result,
             });
         }
@@ -189,6 +217,122 @@ impl Server {
             bytes_out = self.bytes_out.floor(),
             bytes_in = self.bytes_in.floor(),
         )
+    }
+}
+
+/// Synthetic GPUs for `GpuSource`: busy, deterministic, and with two or more
+/// the last one throttles (software thermal, running warm).
+pub struct DemoGpus {
+    gpus: u16,
+    step: u64,
+}
+
+impl DemoGpus {
+    /// `gpus` synthetic GPUs.
+    pub fn new(gpus: u16) -> DemoGpus {
+        DemoGpus { gpus, step: 0 }
+    }
+
+    fn throttles(&self, index: u16) -> bool {
+        self.gpus > 1 && index + 1 == self.gpus
+    }
+}
+
+impl GpuBackend for DemoGpus {
+    fn inventory(&mut self) -> Result<Inventory, GpuError> {
+        if self.gpus == 0 {
+            return Err(GpuError::NoDevices);
+        }
+        let gpus = (0..self.gpus)
+            .map(|index| GpuInfo {
+                index,
+                name: GPU_NAME.to_owned(),
+                uuid: format!("GPU-00000000-0000-4000-8000-{index:012x}"),
+                bus_id: Some(PciBusId {
+                    domain: 0,
+                    bus: u8::try_from(0x65 + u32::from(index)).unwrap_or(u8::MAX),
+                    device: 0,
+                    function: 0,
+                }),
+                max_sm_mhz: Some(3090.0),
+                max_mem_mhz: Some(14001.0),
+                slowdown_c: Some(95.0),
+                link_gen_max: Some(5),
+                link_width_max: Some(8),
+                integrated: false,
+            })
+            .collect();
+        Ok(Inventory {
+            gpus,
+            driver: Some("demo".to_owned()),
+            nvml: Some("demo".to_owned()),
+        })
+    }
+
+    fn read(&mut self, gpus: &[GpuInfo], want: Want) -> Result<GpuFrame, GpuError> {
+        let step = self.step;
+        self.step += 1;
+        let readings = gpus
+            .iter()
+            .map(|g| demo_reading(g.index, step, self.throttles(g.index), want))
+            .collect();
+        let procs = want.procs.then(|| {
+            let mut procs: Vec<GpuProc> = gpus
+                .iter()
+                .map(|g| GpuProc {
+                    pid: 41822,
+                    name: Some("flare".to_owned()),
+                    kind: ProcKind::Compute,
+                    gpu: g.index,
+                    mem: Some((if self.throttles(g.index) { 11 } else { 13 }) << 30),
+                })
+                .collect();
+            if gpus.iter().any(|g| g.index == 0) {
+                procs.push(GpuProc {
+                    pid: 1873,
+                    name: Some("Xorg".to_owned()),
+                    kind: ProcKind::Graphics,
+                    gpu: 0,
+                    mem: Some(18 << 20),
+                });
+            }
+            procs
+        });
+        Ok(GpuFrame {
+            gpus: readings,
+            procs,
+        })
+    }
+}
+
+/// One synthetic GPU at sample `step`; GPUs are out of phase with each other.
+fn demo_reading(index: u16, step: u64, throttled: bool, want: Want) -> GpuReading {
+    let phase = step + u64::from(index) * 17;
+    let held = if throttled { 1.0 } else { 0.0 };
+    let util = 86.0 + 4.0 * wave(phase, 23) - 9.0 * held;
+    let mem_used = ((13.8 + 0.25 * wave(phase, 61) - 2.5 * held) * GIB).round();
+    GpuReading {
+        index,
+        lost: false,
+        util: Some(util.round()),
+        mem_busy: Some((util * 0.47).round()),
+        mem_used: Some(mem_used),
+        mem_total: Some(16.0 * GIB),
+        mem_reserved: Some(345.0 * MIB),
+        power_w: Some((61.0 + 4.0 * wave(phase, 13) - 7.0 * held).round()),
+        power_limit_w: Some(70.0),
+        temp_c: Some((71.0 + 2.0 * wave(phase, 47) + 13.0 * held).round()),
+        sm_mhz: Some(2850.0 - 450.0 * held),
+        mem_mhz: Some(14001.0),
+        pstate: Some(0),
+        throttle: Some(if throttled { 0x20 } else { 0x4 }),
+        link_gen: Some(5),
+        link_width: Some(8),
+        fan_pct: want
+            .fan
+            .then(|| (35.0 + 3.0 * wave(phase, 37) + 20.0 * held).round()),
+        enc_pct: Some(0.0),
+        dec_pct: Some(0.0),
     }
 }
 
