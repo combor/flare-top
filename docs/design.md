@@ -1,106 +1,76 @@
 # flare-top design
 
-Status: approved by the owner on 2026-12-19 with the answers recorded in section 10; ready for an implementer to build. Written 2026-12-16 and revised after three independent checks (Flare facts, a compile check of the core types, a completeness review). Flare reference: source line references are to `NVIDIA/hyperflare-inference` commit `a0df39b` (two commits after tag `v0.7.5`, checked with `gh api compare` [V]), cloned at `$FLARE` (see Appendix A). The tested and pinned release is `v0.7.7` (`7af4768`): the diff from `a0df39b` adds metrics and removes or renames none, and every Flare fact the transport depends on was re-checked there [V, Appendix A]. Toolchain: rustc/cargo 1.100.1.
+Flare reference: `NVIDIA/hyperflare-inference` `v0.7.7`.
 
-Evidence tags used below. **[V]** checked or measured in this research (a compiled prototype, `cargo info`, Flare source at the commit or at a release tag, a pty run). **[R]** reported by a research teammate and not re-run. **[U]** unverified: confirm early (Appendix B lists them).
-
----
-
-## 1. What it is, and the design principles
+## 1. Overview
 
 ### 1.1 What it is
 
-`flare-top` is a full-screen terminal monitor in the spirit of htop, nvtop and btop. It watches one Flare LLM inference server (HTTP metrics) and the NVIDIA GPUs on the same Linux machine (NVML), on x86_64 and aarch64. It looks like the dashboard Flare itself draws when `flare run` is started in the foreground: Flare's palette, pill tabs, rounded panels with the live value in the title, braille line plots and a four-line text ledger. By default it keeps the terminal's own background; `--theme flare` paints Flare's navy canvas as well. It adds a GPU band, two more pages, a hint bar, a help overlay and honest failure states.
+`flare-top` is a full-screen terminal monitor for one Flare LLM inference server (HTTP metrics) and the NVIDIA GPUs on the same Linux machine (NVML), on x86_64 and aarch64. Its look follows the dashboard Flare draws when `flare run` runs in the foreground: Flare's palette, pill tabs, rounded panels with the live value in the title, braille line plots and a four-line text ledger. It adds a GPU band, GPU and Server pages, a hint bar, a help overlay and explicit failure states.
 
-It only watches. It sends HTTP `GET` requests and NVML read calls. It never changes Flare or a GPU.
+It only reads: HTTP `GET` requests and NVML read calls. It never changes Flare or a GPU.
 
-Non-goals: several hosts or a cluster; storing history beyond what is on screen; controlling anything; Windows and macOS.
+Non-goals: several hosts or a cluster; history beyond what is on screen; control of anything; Windows and macOS.
 
-### 1.2 Design principles
+### 1.2 Principles
 
-| Principle | What it means here | How it is enforced |
+| Principle | Rule | Enforced by |
 |---|---|---|
-| Performant | Under 0.5% of one core with one GPU at the default 1 s interval. Blocks when idle, redraws only when something changed, one `write(2)` per steady frame. | Dirty-flag loop, bounded channel, preallocated series. Byte-level frame test, a CPU check script and a measured budget (section 5). |
-| Beautiful | Matches Flare's look and then improves its weak spots: roomier plots, state shown by glyph and word as well as colour, no unknown plotted as zero. | One palette, one `PanelFrame`, snapshot tests at 160x48 and 80x24. |
-| Pluggable | A new panel on an existing page is one file plus one line. A new source or page is one module plus one `features.push(..)` line in `main`. A new metric on an existing source is one `const` plus one list entry in that source's `metrics.rs`. | Open `Metric` consts, `Batch`, generic `Store`, `Panel` and `Source` traits; `Page` is data, not an enum. A compiled integration test keeps the recipes honest. |
-| Abstracted | Layers know only the layer below: `model` knows no terminal, HTTP or NVML; `ui` knows no Flare or NVML. Vendor libraries sit behind one file each. The app shell names `flare::status` for the header badge and title: flare-top is a Flare monitor, so that is its one deliberate sideways import. | `tests/layering.rs` greps `src/model`, `src/ui` and `src/flare` for forbidden imports; only `gpu/nvml.rs` imports `nvml_wrapper`; `app/draw.rs` is the one file allowed to import `flare::status`. |
-| Readable | One package (a library plus a thin `main.rs`), plain `std` threads, one channel, one state owner, no async, no macros for control flow, no `unsafe`. A newcomer can read it in an afternoon. | `unsafe_code = "forbid"`, clippy `all`, a one-page `docs/ARCHITECTURE.md`. Estimated 4 to 5k lines [U]; the prototype was 2k lines without the Server page, CLI or help overlay. |
-| Human-friendly | Error messages say what failed, why, and what to try. Keys are shown on screen. `?` explains colours and shows diagnostics. | Hint bar, help overlay, `--once --verbose`, `--demo`, `--snapshot`. |
-| Read-only | No write path exists in the program. | Only `GET`. clippy `disallowed-methods` lists every `Device` setter and every non-GET `ureq` call by exact path; a grep test bans `.set_*(`, `.reset_*(`, `.clear_*(` calls and `mut Device` bindings in `gpu/nvml.rs`. |
+| Performant | Under 0.5% of one core with one GPU at the default 1 s interval. Blocks when idle, redraws only on change, one `write(2)` per steady frame. | Dirty-flag loop, bounded channel, preallocated series; frame-byte test; `tests/cpu.sh` |
+| Pluggable | A panel on an existing page is one file plus one line. A source or page is one module plus one `features.push(..)` in `main`. A metric on an existing source is one `const` plus one list entry. | Open `Metric` consts, `Source` and `Panel` traits, `Page` as data; `tests/extension.rs` compiles the recipes |
+| Layered | `model` knows no terminal, HTTP or NVML; `ui` knows no Flare, GPU, HTTP or NVML. Only `gpu/nvml.rs` imports `nvml_wrapper`; only `app/draw.rs` imports `flare::status`. | `tests/layering.rs` |
+| Readable | One package (library plus thin binary), `std` threads, one channel, one state owner. No async, no `unsafe`, no macros for control flow. | `unsafe_code = "forbid"`, clippy |
+| Honest | Unknown is `—` or a gap, never 0; estimates are marked `≈`; state is a glyph and a word as well as a colour. | Formatter and render tests |
+| Read-only | No write path exists. | clippy `disallowed-methods` (every `Device` setter, every non-GET `ureq` call); a grep test on `gpu/nvml.rs` |
 
-### 1.3 Scope of v1
+### 1.3 Scope
 
-| In v1 | After v1 (designed for, not built) |
+| v1 | Later |
 |---|---|
-| Overview, GPU and Server pages. Text metrics from `/metrics?format=prometheus`. `/v1/models` for the model name and slot count. NVML via `nvml-wrapper`. `--demo`, `--once`, `--snapshot` (text, ANSI, SVG). Looks: `terminal` (default: the terminal's own background and foreground with Flare's colours), `flare` (`--theme flare`: Flare's painted navy canvas), 16-colour, mono. | `/health` and `/v1/worker` (a Parallax page; `flare parallax` already covers the worker standalone). `?format=json` lite source. `flare-light` look and OSC 11 background detection. TOML config. Alert/event log. GPM and the raw-call shim for throttle bits 0x200/0x400. `--once --json`. A watchdog thread if real hangs show up. |
-
-### 1.4 Where this design departs from the earlier spec
-
-The earlier spec (`git show c28e718:HANDOVER.md`; the file is not tracked after that commit) is the baseline for the metric table, CLI, failure behaviour, tests and CI. These are the departures, each justified in the section noted. This table and Appendix B are review material: they stay out of the repository docs, which describe the current state only.
-
-| Earlier spec | This design | Why |
-|---|---|---|
-| Every section on one screen; compact text layout below 100x30 | Flare's own Overview (2x2 grid, ledger) plus a GPU band; GPU and Server detail on their own pages; compact below 64 columns or 12 body rows. 80x24 is not compact: it shows plots and drops rows by priority | Matches the owner's request to look like Flare's dashboard. Flare's own switch is 64 columns or 22 body rows, but flare-top has one more chrome row (the hint bar). 12 is one plot row (7) plus a one-GPU card (4) plus the first ledger line (1) (section 4.4) |
-| HTTP timeout at most the interval | 2 s global timeout, fixed delay between polls, `slow 1.4 s` chip, UNREACHABLE only on error or timeout | Flare serves HTTP on 2 tokio workers (`helios/src/server.rs:774`); a short timeout would flap UNREACHABLE when it is busy (section 3.1) |
-| Restart clears history | Restart keeps history and inserts a gap; `r` clears | The minutes before a crash are what an operator wants to see (section 3.5) |
-| Counters recognised by `_total`; `# TYPE` | Kind comes from each `Metric`'s own declaration | Six Flare families are untyped; `flare_host_cache_slots_total` is a gauge (section 3.4) |
-| `/v1/models` `data[0].id` | `data[0].root`, else `id`; also `flare.max_concurrency`; optional Bearer key from `FLARE_TOP_API_KEY`; 401 means no name, not an error | `root` is what Flare's own title uses (`server.rs:994-997`); `/v1/models` sits behind the auth layer (`server.rs:1099-1102`) |
-| Weight bandwidth only in the table | Shown in the ledger as `≈113 GB/s`, `≈` meaning estimate; the item is dropped when the server declares 0 decode weight bytes | It is verify steps/s times declared decode weight bytes, not a hardware counter (`docs/orbit.md:214-215`) |
-| Restart detection by counters and uptime | Plus `process_start_time_seconds` as boot id, with a 5 s tolerance | Catches restarts after a long outage without firing on a clock step (section 3.5) |
-| No first-response latency | `flare_first_response_median_seconds` (60 s median) in the ledger; on Flare `v0.7.7` and later, p50 and p95 of time to first token, inter-token latency, time per output token, end-to-end and queue time from Flare's histograms on the Server page | Flare's own latency signals (section 3.2) |
-| (not stated) | Header title `flare-top` in bold cyan, no ` FLARE ` chip | Decision 3: it never looks like an NVIDIA product |
-| (not stated) | The terminal's own background by default; `--theme flare` paints Flare's navy canvas | Decision 5 (section 2.8) |
-| `--interval` default 1.0, minimum 0.2 | Same; rate window is `max(2 s, 2 x interval)` | Keeps 2 to 3 samples in the window |
-| Under 1% of a core | Under 0.5% with 1 GPU, about 1.5% with 8 GPUs, no tiering tricks | Measured and estimated; NVML scales per GPU (section 5) |
-| Header: Flare uptime, refresh interval, local time | The same three. Uptime is labelled `up`; local `HH:MM` comes from `jiff`; the interval moves to the hint bar when the header is narrow | Decision 13; Flare's own header shows the age of its dashboard thread and no wall clock |
-| Highlight rejected or cancelled counts above 0 | Highlight the 60 s delta, with the lifetime total beside it in muted text (`since start 3`) | A lifetime total above 0 would stay highlighted for days after one old event (section 2.11) |
-| Memory used and total, v2 query | `used` from `memory_info()` (what `nvidia-smi` shows); `reserved` in the GPU detail | `nvml-wrapper` 0.13 calls the v2 query only; `total - free` is `used + reserved` and reads 400 MiB higher on the test GPU [V] |
-| `--once`: non-zero if neither Flare nor NVML could be read | Same, defined by `Source::essential()` (Flare and the GPU source) | Without it a host-memory source would always succeed (section 7.1) |
-| One pull request | Stacked milestones M0a to M7, each demoable, committed directly to `main` | Owner decisions 1 and 19, section 10 |
-| (not stated) | Draw to stdout; `--demo`, `--snapshot`, `--color`, `--theme` | Hardware-free runs, screenshots |
+| Overview, GPU and Server pages. `/metrics?format=prometheus`; `/v1/models` for the model name and slot count. NVML via `nvml-wrapper`. `--demo`, `--once`, `--snapshot` (text, ANSI, SVG). Looks: `terminal` (default), `flare`, 16-colour, mono. | A Parallax page over `/health` and `/v1/worker`. A `?format=json` source. A `flare-light` look and OSC 11 background detection. A TOML config file. An alert log. GPM, and throttle bits 0x200 and 0x400. `--once --json`. A watchdog thread. |
 
 ---
 
 ## 2. Look and feel
 
-### 2.1 What Flare's built-in dashboard looks like (the target)
+### 2.1 The target: Flare's built-in dashboard
 
-No screenshot or recording of it exists in the Flare repo or docs; the only images are a fire-themed brand banner (`docs/images/hyperflare.png`). This description is read from `helios/src/server/dashboard.rs` and checked against a ratatui 0.29 scratch rebuild [V]. It appears when `flare run` is started in a terminal, after the start-up phase lines (`flare-cli/src/main.rs:892`), and draws on an alternate screen on **stderr** (`:98-110`).
+Drawn by `helios/src/server/dashboard.rs` on an alternate screen on stderr.
 
-- **Canvas.** Every cell is painted background `#0D121C`, foreground `#DDE8F2` (`:339`, `:575`), so the look is identical in any terminal theme. Palette constants are at `:52-58`.
-- **Row 0, header** (`:536-565`). A bold dark-on-cyan ` FLARE ` chip, then ` / HELIOS ` in cyan, `● RUNNING` (active requests above 0) or `● READY` in green, a muted `HH:MM:SS`, and a muted `model · host:port`. The clock is the age of the dashboard thread, not server uptime.
-- **Row 1, tabs** (`:349-377`). A muted ` ← → `, the active tab as a cyan chip (dark bold text), the other tabs muted. Tabs are Overview, Scheduler and, only when a persistent worker exists, a third tab: ` Parallax ` if an expert mover is present, else ` Worker ` (`worker.rs:108-114`). With a worker present the Overview plot rows shrink to `Min(7)` and a 4-row worker panel is added (`:605-612`).
-- **Overview body** (`:567-686`). A 2x2 grid of rounded panels with muted borders: PREFILL (cyan), GENERATION (green), VERIFY (purple), and ACCEPTANCE (gold) plus DEPTH (cyan) in one plot. The grid splits 50/50 in both directions; an odd row goes to the top, an odd column to the left [V]. Each title is bold off-white and carries the live value, for example ` GENERATION  104.0 tok/s `.
-- **Plot chrome** (`:716-720`, `:740-756`). Each plot is a ratatui `Chart`: a braille line, no fill, no grid. Chrome costs four rows (border, x-axis line, a label row with `−120s` left and `now` right, border). A left y-gutter has two muted labels on its top two rows: the peak value and, under it, the word `max`. The y range is 0 to 1.15 times the visible peak (floor 1.0). The two named series of the ACCEPTANCE plot (`accepted` gold, `depth` cyan) make ratatui draw a boxed legend in the plot's top-right corner; it appears at 80x19 and larger and is hidden at 40 columns or at 15 rows and fewer [V, scratch test]. The ACCEPTANCE title has one space after the word: ` ACCEPTANCE {a} / DEPTH {d} `.
-- **Ledger** (`:658-682`). Four borderless lines under the grid, uppercase labels, plain integers: line 1 bright (`ACTIVE QUEUED COMPLETE FAILED`), lines 2 to 4 muted (`PREFILL GENERATED REUSED`; `KV TOKENS … cached / … free / … total`; `HOST CACHE …`). Long lines are clipped at the right edge.
-- **Compact mode.** When the body is narrower than 64 columns or shorter than 22 rows (`:585`; the body excludes the two header rows) the Overview is a plain label and value list with a short "enlarge" hint at the end.
-- **Behaviour.** Samples every 500 ms, rates over a 2 s window, 120 s of history (`:49-51`). It redraws every 500 ms because every sample sets `redraw`, and on a key or resize; it wakes 20 times a second only to poll input and the stop channel (`:136-187`). ratatui's cell diff keeps the bytes small. Keys: Left, Right, Tab and Shift-Tab change tab; Up and Down scroll the request list on the Scheduler tab only (`:290-330`). There are no digit keys. There is no quit key and no pause: the terminal keeps `ISIG`, so Ctrl-C reaches the server's own SIGINT handler. The Overview has no footer; the Scheduler tab has a two-line muted footer (`scheduler.rs:243-247`). The thread runs at nice 10 (`:118`).
-- **Weak spots flare-top fixes.** No `NO_COLOR` or colour-depth fallback; no red; unknown acceptance and depth plotted as 0 (`:654-655`); failure logs can write over the screen; plot chrome costs four rows per panel; no GPU data at all (the remote `flare orbit dashboard` shows GPUs only as a plain-text table, `flare-cli/src/orbit/dashboard.rs:666-730`).
-- **Not reproducible over HTTP.** Flare's Scheduler tab and its GPU-time-apportioned PREFILL curve come from an in-process trace. flare-top's PREFILL is the plain token-counter rate (what `flare orbit dashboard` also plots, `flare-cli/src/orbit/dashboard.rs:602-609`), so it is spikier. The README says so. That dashboard is fed by agents over a `frame::METRICS` session, not by HTTP (`:318`; the agents scrape `/metrics?format=json`, `docs/orbit.md:~210`).
-- **Sibling monitors in the same look.** `flare parallax` (alias `flare worker`) is an HTTP monitor over `GET /v1/worker` with `--url` (default `http://127.0.0.1:8000`), `--interval-ms` (100 to 10000), `--json` and `--plain` (also the automatic fallback when stderr is not a TTY). Its badges are `● CONNECTING` (cyan), `● LIVE` (green), `● NO WORKER` and `● RECONNECTING (<error>)` (gold); its header shows `up HH:MM:SS` and `[q] Quit` (`flare-cli/src/parallax.rs:98-125`, `cli.rs:84-101`). `flare orbit dashboard` has a hint footer (` ↑ ↓ select group   q leave`) and shows `UNREACHABLE` and `sleeping (L1)` in gold. flare-top reuses this vocabulary.
+- **Canvas.** Every cell painted `#0D121C` background, `#DDE8F2` foreground.
+- **Header.** A bold dark-on-cyan ` FLARE ` chip, ` / HELIOS ` in cyan, `● RUNNING` (active requests above 0) or `● READY` in green, a muted clock (age of the dashboard thread) and a muted `model · host:port`.
+- **Tabs.** A muted ` ← → `, the active tab as a cyan chip with dark bold text, the other tabs muted.
+- **Overview.** A 2x2 grid of rounded panels with muted borders: PREFILL (cyan), GENERATION (green), VERIFY (purple), and ACCEPTANCE (gold) with DEPTH (cyan) in one plot. The grid splits 50/50; an odd row goes to the top, an odd column to the left. Each title is bold and carries the live value: ` GENERATION  104.0 tok/s `.
+- **Plots.** A braille line, no fill, no grid; y from 0 to 1.15 times the visible peak (floor 1.0); x from −120 s to now.
+- **Ledger.** Four borderless lines under the grid with uppercase labels and plain integers: line 1 bright (`ACTIVE QUEUED COMPLETE FAILED`), lines 2 to 4 muted (`PREFILL GENERATED REUSED`; `KV TOKENS … cached / … free / … total`; `HOST CACHE …`).
+- **Compact mode** below 64 columns or 22 body rows: a label and value list.
+- **Timing.** Samples every 500 ms, rates over a 2 s window, 120 s of history.
+- **Vocabulary** of Flare's remote monitors (`flare parallax`, `flare orbit dashboard`): `CONNECTING` in cyan, `UNREACHABLE` and `RECONNECTING` in gold, a key-hint footer.
 
-### 2.2 How the Overview matches Flare, and where it differs
+### 2.2 Differences from the target
 
-Kept exactly: Flare's colours for series, states, chrome and chips (the canvas too, under `--theme flare`), the header's left-side order (title, state badge, `up` uptime, `model · host:port`), pill tabs, rounded muted panels with the live value in the bold title, braille lines, y scale `0 .. 1.15 x peak`, `−120s … now`, the same four ledger lines in the same order (first bright, rest muted; items are formatted by flare-top's own formatter), odd-row and odd-column rules, compact switch near 64 columns.
+Kept: Flare's colours for series, states, chrome and chips; the header order (title, state badge, `up` uptime, `model · host:port`); pill tabs; rounded panels with the live value in a bold title; braille lines; the y scale; `−120s … now`; the four ledger lines in Flare's order; the odd-row and odd-column rules; compact mode near 64 columns.
 
 | Change | Reason |
 |---|---|
-| The background is the terminal's own; `--theme flare` paints Flare's navy canvas on every cell | Owner decision 5: respect the user's terminal theme. Chips and badges carry their own background, so they read the same on any theme (section 2.8). |
-| Title `flare-top` in bold cyan where Flare has a dark-on-cyan ` FLARE ` chip and ` / HELIOS ` | Owner decision 3: flare-top never looks like an NVIDIA product. |
-| Peak (`peak 18.0k`) sits on the top border and `−120s … now` on the bottom border; no y gutter, no axis rows | Reclaims about four rows and six columns per plot for the GPU band. Flare's gutter labels (peak and `max`) carry the same fact. |
-| Two-series plot: the title carries the names in their colours (`ACCEPTANCE 2.41` gold, `DEPTH 3.00` cyan) instead of Flare's boxed legend; in Mono and 16 colours the second series is drawn dashed | The box vanishes below about 15 rows; names in the title survive and never rely on colour alone. All titles use two spaces between label and value (Flare's ACCEPTANCE title uses one): the title is built from labels, so it needs no per-panel code. |
-| Header shows real server uptime (`flare_uptime_seconds`, labelled `up`), local time at the right edge, and `flare ● 12 ms · nvml ● 1 ms · every 1.0 s` | Operator trust. Below about 100 columns the health chip and the clock drop first and `every 1.0 s` moves to the hint bar; the badge and uptime never drop. |
-| Full-width GPU band between the grid and the ledger | Flare has none; GPUs are half of this tool's job. |
-| Bottom hint bar and `?` help | The Overview has no key hints in Flare, but Flare's own `orbit dashboard` and `parallax` monitors show them, so this is on-brand. |
-| Added red `#F0506E` for failures | Flare has no red; gold means "warning" there. |
-| Bar tracks are a muted `░` glyph in the default look, 16 colours and Mono; under `--theme flare` they are `#324050` cell backgrounds | The terminal look paints no backgrounds except chips. On Flare's navy a `░` glyph is only 1.77:1 contrast and terminals with minimum-contrast features may brighten it, so the painted look uses a background. |
-| State is always a glyph and a word as well as a colour | Green and gold are nearly indistinguishable under protanopia. |
-| Unknown is `—` or a gap, never 0 | Flare plots unknown acceptance and depth as 0. |
-| Weights shown in the ledger, marked `≈`, only when the server declares them | Flare shows them only in compact mode. The owner's build declares 0 bytes, so the item stays out of the ledger there. |
+| The terminal's own background; `--theme flare` paints Flare's navy canvas on every cell | Respects the terminal theme. Chips and badges carry their own background, so they read the same on any theme. |
+| Title `flare-top` in bold cyan, no ` FLARE ` chip | Never looks like an NVIDIA product. |
+| `peak 18.0k` on the top border, `−120s … now` on the bottom border; no y gutter, no axis rows | Reclaims about four rows and six columns per plot for the GPU band. |
+| A two-series plot names both series in the title in their colours (`ACCEPTANCE 2.41` gold, `DEPTH 3.00` cyan); in Mono and 16 colours the second series is dashed | A legend box vanishes below about 15 rows; names in the title never rely on colour alone. |
+| Header: server uptime (`flare_uptime_seconds`, `up`), local `HH:MM` at the right edge, `flare ● 12 ms · nvml ● 1 ms · every 1.0 s` | Below about 100 columns the health chip and clock drop first and `every 1.0 s` moves to the hint bar; the badge and uptime never drop. |
+| Full-width GPU band between the grid and the ledger | GPUs are half of the tool's job. |
+| Hint bar and `?` help | Keys are always visible. |
+| Red `#F0506E` for failures | Gold means warning; failures need their own colour. |
+| Bar tracks are a muted `░` (`#324050` cell backgrounds under `--theme flare`) | No backgrounds outside chips in the terminal look. |
+| State is a glyph and a word as well as a colour | Green and gold are close under protanopia. |
+| Unknown is `—` or a gap | Unknown acceptance or depth is never plotted as 0. |
+| `WEIGHTS ≈…` in the ledger only when the server declares decode weight bytes | It is an estimate, not a hardware counter. |
+| PREFILL is the rate of `flare_prefill_tokens_total` | Flare's own PREFILL curve is apportioned from an in-process GPU trace that HTTP does not expose; the counter rate is spikier. |
+| Drawn to stdout | Flare uses stderr because its stdout carries server logs. |
 
 ### 2.3 Mock-up at 160x48, Overview, one GPU
 
-The frame comes from the prototype's real layout planner and widgets with synthetic data [V]; `flare-top --demo=1 --snapshot 160x48` renders the equivalent frame from the finished build. Bar tracks are the muted `░` shown here (cell backgrounds under `--theme flare`), colours are as in section 2.7, and braille shapes are synthetic. The `WEIGHTS` item appears only on servers that declare decode weight bytes; the owner's build declares 0, so there the ledger line ends after `REUSED`.
+`flare-top --demo=1 --snapshot 160x48`. Bar tracks are the muted `░` shown here; braille shapes are synthetic. The `WEIGHTS` item appears only when the server declares decode weight bytes.
 
 ```
  flare-top  ● RUNNING       up 02:27:00    deepseek-ai/DeepSeek-V4.1-Flash · 127.0.0.1:8000                   flare ● 12 ms · nvml ● 1 ms · every 1.0 s   14:05 
@@ -153,13 +123,13 @@ The frame comes from the prototype's real layout planner and widgets with synthe
  ←→ page   space pause   r reset   ? help   q quit
 ```
 
-Row map (0-based). Row 0 header, row 1 tabs, rows 2 to 20 top plots (19), rows 21 to 38 bottom plots (18), rows 39 to 42 GPU band (4), rows 43 to 44 ledger lines 1 and 2, rows 45 to 46 the two-line cache ledger, row 47 hint bar.
+Row map (0-based). Row 0 header, row 1 tabs, rows 2 to 20 top plots (19), rows 21 to 38 bottom plots (18), rows 39 to 42 GPU band (4), rows 43 and 44 ledger lines 1 and 2, rows 45 and 46 the two-line cache ledger, row 47 hint bar.
 
-Colours. No cell has a background except the active tab chip. Row 0: `flare-top` bold cyan; `● RUNNING` green; `up …`, model, address, clock and the right-hand health chip muted (its `●` green while healthy). Row 1: `Overview` cyan chip, other tabs and `← →` muted. Borders, `peak …`, `−120s`, `now` muted; titles bold in the terminal's own foreground. Lines: PREFILL cyan, GENERATION green, VERIFY purple, ACCEPTANCE gold, DEPTH cyan. GPU bars: UTIL green, MEM purple, PWR cyan, on a muted `░` track. Ledger line 1 bright, the rest muted. Hint bar: keys bright, labels muted.
+Colours. No cell has a background except the active tab chip. Row 0: `flare-top` bold cyan; `● RUNNING` green; `up …`, model, address, clock and the health chip muted (its `●` green while healthy). Row 1: `Overview` cyan chip, other tabs and `← →` muted. Borders, `peak …`, `−120s`, `now` muted; titles bold in the terminal's foreground. Lines: PREFILL cyan, GENERATION green, VERIFY purple, ACCEPTANCE gold, DEPTH cyan. GPU bars: UTIL green, MEM purple, PWR cyan, on a muted `░` track. Ledger line 1 bright, the rest muted. Hint bar: keys bright, labels muted.
 
 ### 2.4 Mock-up at 80x24, Overview, two GPUs
 
-(`--demo=2 --snapshot 80x24`; the last demo GPU is throttling.) The body is 21 rows. Plots shrink to 8 and 7 rows, the GPU band becomes one line per GPU, and the two-line cache ledger (the lowest `keep`) is dropped. The model name is ellipsized, the health chip and clock are dropped, and `every 1.0 s` moves to the hint bar.
+`flare-top --demo=2 --snapshot 80x24`; the last demo GPU is throttling. The body is 21 rows: plots shrink to 8 and 7 rows, the GPU band is one line per GPU, and the two-line cache ledger (the lowest `keep`) is dropped. The model name is ellipsized, the health chip and clock are dropped, and `every 1.0 s` moves to the hint bar.
 
 ```
  flare-top  ● RUNNING       up 02:27:00    deepseek-ai/DeepSee… · 127.0.0.1:8000
@@ -188,85 +158,83 @@ Colours. No cell has a background except the active tab chip. Row 0: `flare-top`
  ←→ page   space pause   r reset   ? help   q quit                  every 1.0 s 
 ```
 
-### 2.5 How many GPUs are laid out
+### 2.5 GPU count
 
-The `GpuBand` panel chooses its own height from the GPU count (`rows()` receives the render context). The GPU page lists every GPU. Every row of the 2 to 8 GPU band ends with one fixed 7-cell status field: the P-state (`P0`) when all is well, otherwise a severity glyph and a short reason (`▲ therm`, `✕ hw`, `✕ hot`), so a throttling GPU is visible from the Overview.
+The `GpuBand` panel chooses its height from the GPU count. Every row of the 2 to 8 GPU band ends with one fixed 7-cell status field: the P-state (`P0`) when all is well, otherwise a severity glyph and a short reason (`▲ therm`, `✕ hw`, `✕ hot`).
 
 | GPUs | Overview band | GPU page |
 |---|---|---|
-| none / NVML absent | One muted line: `GPU unavailable: <reason>   (--no-gpu hides this)` | Page not listed |
-| 1 | Card, 4 rows: UTIL, MEM, PWR bars and TEMP; second line with SM clock, P-state, PCIe link, fan, throttle reason | Full detail |
+| none / NVML absent | One muted line: `GPU unavailable: <reason>   (--no-gpu hides this)` | Not listed |
+| 1 | Card, 4 rows: UTIL, MEM, PWR bars and TEMP; a second line with SM clock, P-state, PCIe link, fan, throttle reason | Full detail |
 | 2 to 4 | Box, one line per GPU (`n + 2` rows): index, UTIL bar and %, MEM bar and used/total, power, temperature, status field | `GpuList` strip, `[` `]` select, detail for the selection |
 | 5 to 8 | Same box, narrower columns (UTIL %, MEM %, W, °C, status); at most 10 rows | Same |
-| 9 or more | Box with one summary line: count, mean util, hottest GPU, memory used/total, throttled count (3 rows) | Paged `GpuList` with `↑↓`, detail for the selection |
+| 9 or more | Box with one summary line: count, mean util, hottest GPU, memory used/total, throttled count (3 rows) | Paged `GpuList` with `↑` `↓`, detail for the selection |
 
-When the planner cannot fit the band it drops it (`keep` 7) and the GPUs still appear in compact mode through `summary()`. If `--gpu` matches nothing the band reads `no GPU matches --gpu 7 (available: 0, 1)`.
+When the planner cannot fit the band it drops it (`keep` 7); the GPUs still appear in compact mode through `summary()`. If `--gpu` matches nothing the band reads `no GPU matches --gpu 7 (available: 0, 1)`.
 
 ### 2.6 Pages
 
-Tabs are `←` `→` `Tab` `Shift-Tab` (as in Flare) or `1` to `3` (flare-top's addition; Flare has no digit keys). A page is listed only if at least one of its panels is visible; Overview is always listed and shows the waiting, unreachable or wrong-server message when nothing is visible yet. A tab label carries a marker for the worst severity of its panels (`Server ▲`, `GPU ✕`), so an alert on another page is never invisible.
+Tabs change with `←` `→` `Tab` `Shift-Tab` or `1` to `3`. A page is listed only if one of its panels is visible; Overview is always listed and shows the waiting, unreachable or wrong-server message when nothing is visible yet. A tab label carries the worst severity of its panels (`Server ▲`, `GPU ✕`).
 
 | Page | Panels (order) | Notes |
 |---|---|---|
-| **Overview** | PREFILL, GENERATION, VERIFY, ACCEPTANCE/DEPTH plots; GPU band; 4 ledger lines | The Flare look. A plot hides only if its metrics were never seen. VERIFY and ACCEPTANCE/DEPTH are visible (flat) on a non-speculative model; see the VERIFY note in 3.2. |
-| **GPU** | `GpuList` (2 or more GPUs); four plots for the selected GPU (UTIL green, MEM purple, POWER cyan, TEMP gold); `GpuDetail` (clocks current/max, P-state, PCIe current/link-max and RX/TX, NVENC/NVDEC when non-zero, memory-controller busy, reserved memory, decoded throttle reasons); `ProcessTable` | Process table: PID, name, type (C/G), GPU, memory; sorted by GPU memory descending; names starting with `flare` highlighted cyan with `▸`. Unreadable name shows `pid N`; 0 bytes for a live process shows `—`. |
-| **Server** | `Requests` (slots bar, counters, parked and rejected requests, HTTP in flight and by API, finish reasons); `Latency` (p50 and p95 over 60 s of time to first token, inter-token latency, time per output token, end-to-end and queue time; Flare `v0.7.7` and later); `Engine` (busy %, step time); `KvBar` (in use, cached pinned/idle, free; device and host tiers); `PrefixCache` (hit rate plot, reused tok/s); `HostCache`; `Offload` (RAM→GPU plot, disk rates, pools, commands, decoded `last_error`); `Engram` (row-cache hit rate, fill, disk MB/s); `FlareProcess` (CPU %, RSS, open files) | Each hides when its metrics are absent. |
+| **Overview** | PREFILL, GENERATION, VERIFY, ACCEPTANCE/DEPTH plots; GPU band; 4 ledger lines | A plot hides only if its metrics were never seen. VERIFY and ACCEPTANCE/DEPTH stay visible (flat) on a non-speculative model (section 3.2). |
+| **GPU** | `GpuList` (2 or more GPUs); four plots for the selected GPU (UTIL green, MEM purple, POWER cyan, TEMP gold); `GpuDetail` (clocks current/max, P-state, PCIe current/link-max and RX/TX, NVENC/NVDEC when non-zero, memory-controller busy, reserved memory, decoded throttle reasons); `ProcessTable` | Process table: PID, name, type (C/G), GPU, memory; sorted by GPU memory descending; names starting with `flare` highlighted cyan with `▸`. An unreadable name shows `pid N`; 0 bytes for a live process shows `—`. |
+| **Server** | `Requests` (slots bar, counters, parked and rejected requests, HTTP in flight and by API, finish reasons); `Latency` (p50 and p95 over 60 s); `Engine` (busy %, step time); `KvBar` (in use, cached pinned/idle, free; device and host tiers); `PrefixCache` (hit rate plot, reused tok/s); `HostCache`; `Offload` (RAM→GPU plot, disk rates, pools, commands, decoded `last_error`); `Engram` (row-cache hit rate, fill, disk MB/s); `FlareProcess` (CPU %, RSS, open files) | Each hides when its metrics are absent. |
 
 Keys on the GPU and Server pages go to the focused panel (section 2.10).
 
-`flare parallax` already shows the persistent worker (`GET /v1/worker`) as a standalone monitor in the same look, so a Parallax page is not needed in v1. If the owner wants it inside flare-top, it is the first post-v1 plug-in and doubles as the documented worked example; the README links `flare parallax` either way.
-
 ### 2.7 Palette
 
-Values for the first eight rows are Flare's own colours (`helios/src/server/dashboard.rs:52-58`). `#324050` is Flare's dim colour for the idle-bin `·` glyph in the Scheduler timeline (`dashboard/scheduler.rs:182`, `:350`); flare-top reuses it as the bar track under `--theme flare`. The 256-colour and 16-colour columns are explicit values, never computed by downsampling. The RGB and 256 columns apply to both looks; the "terminal look" column says what the default look does differently. Only `--theme flare` paints the canvas.
+The first eight rows are Flare's colours; `#324050` is Flare's dim timeline colour, used for bar tracks under `--theme flare`. The 256-colour and 16-colour columns are explicit values, never computed by downsampling.
 
 | Ink | RGB | 256 | 16-colour | Terminal look (default) | Used for |
 |---|---|---|---|---|---|
-| Canvas | `#0D121C` | 233 | not painted | not painted; still the ink on chips and badges | full-screen fill under `--theme flare`; ink on chips |
+| Canvas | `#0D121C` | 233 | not painted | not painted; ink on chips and badges | full-screen fill under `--theme flare`; ink on chips |
 | Text | `#DDE8F2` | 254 | default fg | default fg | values, titles |
 | Muted | `#7E92A6` | 246 | default fg + DIM (never bright-black) | as RGB/256 | borders, labels, units, clock |
-| Track | `#324050` | 237 | `░` glyph on plain cells | muted `░` glyph | bar tracks (cell background under `--theme flare`) |
-| Cyan | `#54D6DF` | 80 | cyan | as RGB/256 | title `flare-top`, active tab, PREFILL, DEPTH, process highlight, `◌ CONNECTING` |
+| Track | `#324050` | 237 | `░` glyph | muted `░` glyph | bar tracks (cell background under `--theme flare`) |
+| Cyan | `#54D6DF` | 80 | cyan | as RGB/256 | title, active tab, PREFILL, DEPTH, process highlight, `◌ CONNECTING` |
 | Green | `#91DE8B` | 114 | green | as RGB/256 | `● RUNNING`, GENERATION, UTIL |
 | Purple | `#BF9DF5` | 183 | magenta | as RGB/256 | VERIFY, MEM, cached KV, `◌ SLEEPING` |
 | Gold | `#F4C470` | 222 | yellow | as RGB/256 | ACCEPTANCE, TEMP line, Notice |
-| Alert (new) | `#F0506E` | 204 | red | as RGB/256 | failures, hardware throttle, UNREACHABLE after 10 s |
-| Raised (help popup) | `#161F2E` | 234 | not painted | not painted; the overlay clears its area and draws a border | overlay background |
-| Selected (table row) | `#1A2536` | 235 | reverse video | reverse video | selected row |
+| Alert | `#F0506E` | 204 | red | as RGB/256 | failures, hardware throttle, UNREACHABLE after 10 s |
+| Raised | `#161F2E` | 234 | not painted | not painted; the overlay clears its area and draws a border | help overlay background |
+| Selected | `#1A2536` | 235 | reverse video | reverse video | selected table row |
 
-Theme model. `Hue` is series identity and never changes between panels: Cyan, Green, Purple, Gold. `Role` is state and chrome: Canvas, Raised, Selected, Track, Muted, Text, Accent (cyan), Ok (green), Notice (gold), Alert, Sleep (purple). A `Theme` resolves every role and hue once at start-up into a `[Style; N]` table, so drawing does no colour maths. Panels never name an RGB value. Each role has a layer (foreground or background: Canvas, Raised, Selected and Track are backgrounds) and carries attributes such as DIM and REVERSED only at 16 colours and in Mono, so TrueColor and 256 never dim an already muted colour twice (section 4.4). The `Look` (`Terminal` or `Flare`) is resolved into the same table: `Terminal` turns every background role into `Color::Reset` (Selected becomes reverse video, Track a glyph) and Text into the terminal's default foreground.
+**Theme model.** `Hue` is series identity and never changes between panels: Cyan, Green, Purple, Gold. `Role` is state and chrome: Canvas, Raised, Selected, Track, Muted, Text, Accent (cyan), Ok (green), Notice (gold), Alert, Sleep (purple). A `Theme` resolves every role and hue once at start-up into a `[Style; N]` table, so drawing does no colour maths; panels never name an RGB value. Each role has a layer (foreground or background; Canvas, Raised, Selected and Track are backgrounds) and carries DIM or REVERSED only at 16 colours and in Mono. The `Look` resolves into the same table: `Terminal` turns every background role into `Color::Reset` (Selected becomes reverse video, Track a glyph) and Text into the terminal's default foreground.
 
 Rules.
-- **Colour is state, not magnitude.** A busy GPU is the goal, so utilisation is never warm. Warm colours are for temperature, memory and KV pressure, throttling and faults. A plot line never changes colour.
-- **Never colour alone.** State is a glyph plus a word: `● RUNNING`, `◌ SLEEPING`, `✕ UNREACHABLE`, `▲` notice, reverse badge for alert. Without a track colour (the terminal look, Mono, 16 colours) the track is `░`, and the KV split bar uses three distinct glyphs (`█` in use, `▒` cached, `░` free).
-- **Muted is for chrome.** It has 6.55:1 contrast on black, 5.85:1 on Flare's navy and 3.21:1 on white [V: computed]; never use it for anything the operator must read (errors, values).
-- **Badge ink** is `#0D121C` on the badge colour in both looks (10.8:1 on cyan, 11.6:1 on gold, 5.4:1 on alert), so a chip or badge reads the same on any terminal background. In 16-colour mode it is black on the colour.
+- **Colour is state, not magnitude.** Utilisation is never warm. Warm colours are for temperature, memory and KV pressure, throttling and faults. A plot line never changes colour.
+- **Never colour alone.** State is a glyph plus a word: `● RUNNING`, `◌ SLEEPING`, `✕ UNREACHABLE`, `▲` notice, reverse badge for alert. Without a track colour the track is `░`, and the KV split bar uses three glyphs (`█` in use, `▒` cached, `░` free).
+- **Muted is for chrome.** 6.55:1 contrast on black, 5.85:1 on Flare's navy, 3.21:1 on white; never for anything the operator must read (errors, values).
+- **Badge ink** is `#0D121C` on the badge colour in both looks (10.8:1 on cyan, 11.6:1 on gold, 5.4:1 on alert); black on the colour at 16 colours.
 
-### 2.8 Colour depth, light terminals, `NO_COLOR`
+### 2.8 Colour depth, looks, `NO_COLOR`
 
-`detect_depth(env, flags, stdout_is_tty) -> (Depth, why)` is a pure function with a table test. First match wins.
+`detect_depth(env, flags, stdout_is_tty) -> (Depth, why)` is a pure function. First match wins.
 
 | # | Condition | Result |
 |---|---|---|
 | 1 | `--color truecolor\|256\|16\|never`, then `FLARE_TOP_COLOR` | as given (`never` is Mono) |
-| 2 | `NO_COLOR` non-empty (unless `--color` is given) | Mono |
+| 2 | `NO_COLOR` non-empty | Mono |
 | 3 | stdin or stdout not a TTY, `TERM=dumb`, or `TERM` empty | no TUI; print the `--once` report |
-| 4 | `COLORTERM` contains `truecolor` or `24bit`; or `TERM` ends `-direct` | TrueColor |
+| 4 | `COLORTERM` contains `truecolor` or `24bit`, or `TERM` ends `-direct` | TrueColor |
 | 5 | `TERM` contains `256color` | Xterm256 |
 | 6 | anything else | Ansi16 |
 
 `ssh` and `sudo` drop `COLORTERM`, so the help overlay and `--once --verbose` print the chosen depth and why, and name `FLARE_TOP_COLOR=truecolor` as the override.
 
-- **Looks.** `--theme terminal|flare` (or `FLARE_TOP_THEME`) picks the look; depth decides how it is drawn. The default `terminal` look never paints the background: the terminal's own background shows through, text and titles use its default foreground, and series, states, chrome and chips use Flare's colours (RGB at TrueColor, the 256 column at Xterm256, the theme's ANSI colours at Ansi16). `flare` paints Flare's navy canvas on every cell, exactly as Flare does (`dashboard.rs:339`), so it looks identical in any terminal; it needs TrueColor or Xterm256 and falls back to the terminal look at Ansi16. Mono gives bold, dim and reverse only, whatever the look.
-- **Light terminals.** In the terminal look, text stays readable on any background because it is the terminal's own foreground, and Muted keeps 3.21:1 on white. Flare's hues have only 1.6 to 3.5:1 contrast on white [V: computed], so on a light theme plot lines and accents are faint. Two fixes exist in v1: `--theme flare` brings its own navy background, and `--color 16` uses the 16 ANSI colours that the user's own theme already makes readable. A `flare-light` hue set (values still to be chosen) and OSC 11 background detection are post-v1.
-- **`NO_COLOR` and Mono.** Hierarchy comes from bold, dim and reverse plus glyphs. Badges are reverse video, Alert is reverse plus bold, tracks are `░`, nothing is painted. Braille and block bars need no colour.
-- **crossterm quirk.** With ratatui 0.30.2 and crossterm 0.29.0, `NO_COLOR` makes crossterm emit an empty-parameter reset `ESC[;m` that cancels bold and reverse whenever the foreground or background changes between adjacent cells [V: byte-level test by a reviewer]. A pure Mono look never changes colour, so only the trailing `ESC[m` appears; a forced `--color 256` under `NO_COLOR` would lose attributes. flare-top calls `crossterm::style::force_color_output(true)` at start-up and resolves to `Color::Reset` plus modifiers itself (`crossterm-0.29.0/src/style.rs:191`). crossterm memoizes the `NO_COLOR` check once per process, and `std::env::set_var` is `unsafe` in edition 2024, so the byte test runs a child process per case. crossterm writes ANSI-16 colours as `38;5;N`, not `3N`.
-- **Glyphs.** Braille, `─│╭╮╰╯`, `█▏▎▍▌▋▊▉░▒`, `●◌✕▲▸←→·—−°`. No emoji, no Nerd Font. `●`, `█`, `─`, `←` are East-Asian ambiguous width and break CJK-wide terminals. `Glyphs` carries a charset from M2 (detection of `TERM=linux` and non-UTF-8 locales, shown in the diagnostics); the ASCII table, `--ascii` and block plots arrive in M7. The Linux console has no braille, so until M7 the README says to use a terminal emulator.
+- **Looks.** `--theme terminal|flare` (or `FLARE_TOP_THEME`) picks the look; depth decides how it is drawn. `terminal` never paints the background: text and titles use the terminal's foreground; series, states, chrome and chips use Flare's colours (RGB at TrueColor, the 256 column at Xterm256, the theme's ANSI colours at Ansi16). `flare` paints Flare's navy canvas on every cell; it needs TrueColor or Xterm256 and falls back to `terminal` at Ansi16. Mono gives bold, dim and reverse only, whatever the look.
+- **Light terminals.** Text is the terminal's own foreground and Muted keeps 3.21:1 on white, but Flare's hues have only 1.6 to 3.5:1 on white, so plot lines and accents are faint. `--theme flare` brings its own background; `--color 16` uses the theme's own ANSI colours.
+- **Mono.** Hierarchy comes from bold, dim, reverse and glyphs. Badges are reverse video, Alert is reverse plus bold, tracks are `░`, nothing is painted.
+- **crossterm quirk.** Under `NO_COLOR`, crossterm 0.29 emits an empty-parameter reset `ESC[;m` that cancels bold and reverse whenever the colour changes between adjacent cells. flare-top calls `crossterm::style::force_color_output(true)` at start-up and resolves Mono to `Color::Reset` plus modifiers itself. crossterm memoizes the `NO_COLOR` check per process, so its byte test runs a child process per case. crossterm writes ANSI-16 colours as `38;5;N`.
+- **Glyphs.** Braille, `─│╭╮╰╯`, `█▏▎▍▌▋▊▉░▒`, `●◌✕▲▸←→·—−°`. No emoji, no Nerd Font. `●`, `█`, `─`, `←` are East-Asian ambiguous width. `Glyphs` carries a charset (detected from `TERM=linux` and non-UTF-8 locales, shown in the diagnostics); the ASCII table, `--ascii` and block plots are for terminals without braille, such as the Linux console.
 
 ### 2.9 Numbers and typography
 
-- Labels are short uppercase muted words, values bright text, units dim. Bold only on panel titles, the headline value, the active tab and badges.
-- Rates and gauges use three significant digits, right-aligned in a 5-cell field, so the screen does not jitter. **Round to three significant digits first, then choose the tier**: 9.996 prints `10.0`, 99.96 prints `100`, 999.6 prints `1.00k`, 9996 prints `10.0k`. The table test has a case on each side of every boundary (9.995, 99.95, 999.5, 9995, 99950).
+- Labels are short uppercase muted words, values bright, units dim. Bold only on panel titles, the headline value, the active tab and badges.
+- Rates and gauges use three significant digits, right-aligned in a 5-cell field. Round to three significant digits first, then choose the tier: 9.996 prints `10.0`, 99.96 prints `100`, 999.6 prints `1.00k`, 9996 prints `10.0k`.
 
 | Range (after rounding) | Format | Example |
 |---|---|---|
@@ -278,9 +246,9 @@ Rules.
 | below 100k | `xx.xk` | `12.4k` |
 | 100k and up | `xxxk`, then `M` | `812k`, `9.81M` |
 
-- Ledger counts are exact integers, as in Flare. Memory is IEC (`KiB`, `MiB`, `GiB`, switching at 1024), rates are SI (`KB/s`, `MB/s`, `GB/s`, switching at 1000; PCIe rates show MB/s below 1 GB/s), always with the unit. Temperature `71°C`, power `61/70 W`, latency `420 ms` or `1.24 s`, uptime `HH:MM:SS` (hours not wrapped) or `2d 04:12` after a day.
+- Ledger counts are exact integers. Memory is IEC (`KiB`, `MiB`, `GiB`, switching at 1024); rates are SI (`KB/s`, `MB/s`, `GB/s`, switching at 1000; PCIe shows MB/s below 1 GB/s), always with the unit. Temperature `71°C`, power `61/70 W`, latency `420 ms` or `1.24 s`, uptime `HH:MM:SS` (hours not wrapped) or `2d 04:12` after a day.
 - `—` means the metric exists but is undefined (a zero denominator, the first interval). A panel whose metric was never seen is hidden. `≈` marks an estimate.
-- Ledger lines are lists of whole items ordered by importance; items that do not fit are dropped whole, never cut mid-word.
+- Ledger lines are lists of whole items ordered by importance; items that do not fit are dropped whole.
 
 ### 2.10 Keys, hint bar and help
 
@@ -295,15 +263,15 @@ Rules.
 | `f` | Move focus to the next scrollable panel on the page |
 | `↑` `↓` | Scroll the focused panel (process table or GPU list) |
 
-Mouse capture is off so text selection works. Key-release events are ignored. No keyboard-enhancement query is sent, because it can block 2 s on terminals that do not answer [R]. Keys are dispatched in this order: global keys (quit, help, page, pause, reset), then `[` `]`, then the focused panel's `on_key`. The GPU page focuses the process table unless there are 9 or more GPUs, in which case it focuses the GPU list first.
+Mouse capture is off so text selection works. Key-release events are ignored. No keyboard-enhancement query is sent (it can block on terminals that do not answer). Dispatch order: global keys (quit, help, page, pause, reset), then `[` `]`, then the focused panel's `on_key`. The GPU page focuses the process table, or the GPU list when there are 9 or more GPUs.
 
 **Hint bar** (last row): bright keys, muted labels, from the global keys plus the current page's `Panel::keys()`. The right side shows `every 1.0 s` when the header chip is dropped, and `skipped N lines · <last error>` only when there is something to say.
 
-**Help overlay** (`?`) has three parts: the keys; a legend (state glyphs, what each colour means, `≈` estimate, `—` unknown, severity rules, that PCIe RX/TX is a 20 ms sample and memory is `used`); and a diagnostics block (colour depth and why, charset, terminal size and tier, URL and interval, NVML and driver versions, skipped-line count, last error per source). `--once --verbose` prints the diagnostics block without a terminal. The block is the support line a user pastes into an issue; any URL in it has its user and password removed.
+**Help overlay** (`?`): the keys; a legend (state glyphs, what each colour means, `≈`, `—`, severity rules, that PCIe RX/TX is a 20 ms sample and memory is `used`); and a diagnostics block (colour depth and why, charset, terminal size, URL and interval, NVML and driver versions, skipped-line count, last error per source). `--once --verbose` prints the diagnostics block without a terminal. Any URL in it has its user and password removed.
 
-### 2.11 States: error, empty, stale
+### 2.11 States
 
-Header badge, in precedence order. The vocabulary follows Flare's own remote monitors (`flare parallax`, `flare orbit dashboard`): CONNECTING in cyan, UNREACHABLE and RECONNECTING in gold.
+Header badge, in precedence order:
 
 | State | Rule | Badge |
 |---|---|---|
@@ -313,83 +281,83 @@ Header badge, in precedence order. The vocabulary follows Flare's own remote mon
 | RUNNING | `flare_active_requests > 0` | `● RUNNING`, green |
 | READY | otherwise | `● READY`, green |
 
-The sleep level (L1 or L2) is not in Prometheus; it exists only in the JSON snapshot, `/health` and `GET /v1/sleep`, so v1 shows `SLEEPING` without a level.
+The sleep level (L1 or L2) is not in the Prometheus text, so `SLEEPING` carries no level.
 
-Extra chips: `slow 1.4 s` (poll latency above the interval; not an error), `PAUSED` (reverse gold), `↻ restarted` (for 10 s after a restart), `✕ 1 alert` (when any panel reports Alert).
+Extra chips: `slow 1.4 s` (poll latency above the interval; not an error), `PAUSED` (reverse gold), `↻ restarted` (10 s after a restart), `✕ 1 alert` (any panel at Alert).
 
 | Situation | Behaviour |
 |---|---|
-| Flare refused, reset or timed out | Badge as above. Flare panels keep their last values, dim, and plots end with a gap. Footer: `cannot reach http://127.0.0.1:8000/metrics: connection refused. Is Flare running? Use --url or FLARE_TOP_URL.` GPU panels stay live. Retry every interval. |
-| `/metrics` returns 404 or HTML, or no known metric | `http://HOST:PORT/metrics returned 404: this does not look like a Flare server.` Same display. |
-| 401 on `/v1/models` | No model name and no slot total (slots fall back to active + free, marked `≈`); header shows the address. Not an error. |
-| Metric absent | Panel hidden (or `—` for a single figure). Never 0. |
-| Malformed lines | Skipped, counted; hint bar shows `skipped 3 lines`. |
+| Flare refused, reset or timed out | Badge as above. Flare panels keep their last values, dimmed; plots end with a gap. Footer: `cannot reach http://127.0.0.1:8000/metrics: connection refused. Is Flare running? Use --url or FLARE_TOP_URL.` GPU panels stay live. Retry every interval. |
+| `/metrics` returns 404 or HTML, or no known metric | `http://HOST:PORT/metrics returned 404: this does not look like a Flare server.` |
+| 401 on `/v1/models` | No model name and no slot total (slots fall back to active + free, marked `≈`); the header shows the address. Not an error. |
+| Metric absent | Panel hidden, or `—` for a single figure. Never 0. |
+| Malformed lines | Skipped and counted; the hint bar shows `skipped 3 lines`. |
 | Stale | After `max(3 s, 3 x interval)` a panel's text goes muted and its top-right label reads `stale 7s`. |
 | No data | After `max(10 s, 5 x interval)` figures read `—`. |
-| NVML missing | One muted line in the band: `GPU unavailable: libnvidia-ml.so.1 not found (no NVIDIA driver, or a container without NVIDIA_DRIVER_CAPABILITIES=utility)   (--no-gpu hides this)`. Flare panels unaffected. |
+| NVML missing | One muted line in the band: `GPU unavailable: libnvidia-ml.so.1 not found (no NVIDIA driver, or a container without NVIDIA_DRIVER_CAPABILITIES=utility)   (--no-gpu hides this)`. |
 | A GPU stops answering | Its fields show `—`; stale rules apply. `GPU 1 lost` when NVML reports it lost. |
-| Terminal too small | Rows drop by priority, then the compact list. Sizes 1x1 and 0x0 never panic. |
-| First 100 ms | Header and tabs paint at once; body reads `waiting for first sample…`; band reads `probing GPUs…`. |
-| Idle server | Flat baseline plots and zeros; no walls of `0.0`. |
+| Terminal too small | Rows drop by priority, then the compact list. 1x1 and 0x0 never panic. |
+| First 100 ms | Header and tabs paint at once; the body reads `waiting for first sample…`; the band reads `probing GPUs…`. |
+| Idle server | Flat baseline plots and zeros. |
 
-**Severity.** `Panel::severity(&self, cx)` is pure: Quiet, Notice (gold `▲`), Alert (red, reverse badge). Debounce is state, so it lives in the `Store`, not in panels: a feature registers `Alarm { name, level, over, raise_after, hold, test }`; the `Store` evaluates each alarm once per instance of its `over` metric after every ingest (one instance for server alarms, one per GPU for GPU alarms) and panels read `store.active(name, &instance)`. The app shell takes the worst severity per page for the tab markers and the header chip.
+**Severity.** `Panel::severity(&self, cx)` is pure: Quiet, Notice (gold `▲`), Alert (red, reverse badge). Debounce state lives in the `Store`: a feature registers `Alarm { name, level, over, raise_after, hold, test }`; the `Store` evaluates each alarm once per instance of its `over` metric after every ingest and panels read `store.active(name, &instance)`. The app takes the worst severity per page for the tab markers and the header chip.
 
 | Level | Rule | Debounce |
 |---|---|---|
 | Alert | UNREACHABLE over 10 s | raise 2 samples, hold 5 s |
 | Alert | hardware throttle bits 0x8 slowdown, 0x40 thermal, 0x80 power brake | raise 2, hold 5 s |
-| Alert | `flare_async_transfer_last_error` 9, 10 or 11 (fatal channel faults). Flare latches the code until restart, so there is no clear rule: it clears only when the boot id changes | raise 2, no hold |
+| Alert | `flare_async_transfer_last_error` 9, 10 or 11 (fatal channel faults); the code is latched until Flare restarts, so it clears only when the boot id changes | raise 2, no hold |
 | Alert | GPU temperature at or above its slowdown threshold | raise 2, hold 5 s |
 | Alert | GPU memory at 97% or more; Δ`flare_requests_failed_total` or Δ`flare_async_transfer_rejected_cmds_total` above 0 in 60 s | none |
-| Notice | software thermal 0x20; temperature within 10°C of slowdown; GPU memory or KV at 90% or more; Δ`flare_preemptions_total`, Δ`flare_requests_cancelled_total`, Δ`flare_admission_rejections_total` (requests turned away at a full queue) or Δ`flare_async_transfer_canceled_cmds_total` above 0 in 60 s; a non-zero `last_error` other than 9 to 11 (shown as `latched since start`, never cleared); queue above 0 with 0 free slots for 10 s; stale data; restart | none |
+| Notice | software thermal 0x20; temperature within 10°C of slowdown; GPU memory or KV at 90% or more; Δ`flare_preemptions_total`, Δ`flare_requests_cancelled_total`, Δ`flare_admission_rejections_total` or Δ`flare_async_transfer_canceled_cmds_total` above 0 in 60 s; a non-zero `last_error` other than 9 to 11 (`latched since start`); queue above 0 with 0 free slots for 10 s; stale data; restart | none |
 | Quiet | idle, software power cap 0x4 under load, sleeping, utilisation, hit rates, cumulative totals | n/a |
 
-A non-zero throttle mask does not mean throttled: an idle GPU reads 0x400 [R]. Cumulative totals are never coloured, only deltas in the window; the lifetime total sits beside the figure in muted text (`since start 3`). `flare_async_transfer_last_error` is a sticky latch (`async_transfer/worker.rs:1536`, `:1745` only ever store non-zero codes), so recency comes from the command counters, not from the code.
+A non-zero throttle mask does not mean throttled: an idle GPU reads 0x400. Cumulative totals are never coloured, only deltas in the window; the lifetime total sits beside the figure in muted text (`since start 3`). `flare_async_transfer_last_error` only ever stores non-zero codes, so recency comes from the command counters, not from the code.
 
 ### 2.12 Panel chrome and plots
 
 `PanelFrame` draws chrome once for every panel: rounded muted border, bold title with the live value, `peak …` top-right (or `stale 7s`), `−120s … now` on the bottom border (plots only), muted body when stale. It returns the inner `Rect`.
 
-The plot widget is flare-top's own braille renderer, about 80 lines, not ratatui's `Chart`:
-- **Time mapping.** x is proportional to time over `[now − 120 s, now]` (as Flare's `[-120, 0]` bounds), not to the sample index, so a pause does not distort the axis. Each dot column is a time bucket (0.77 s at 160x48, 1.7 s at 80x24); its value is the maximum in the bucket, so peaks survive coarse buckets. Adjacent non-empty buckets are joined by a straight segment; a bucket with no sample, or a NaN, breaks the line; when samples are sparser than dot columns the segments simply stretch. This is a pure function `plot_points(series, width_dots, now)` with table tests.
+The plot widget is flare-top's own braille renderer, not ratatui's `Chart`:
+- **Time mapping.** x is proportional to time over `[now − 120 s, now]`, not to the sample index, so a pause does not distort the axis. Each dot column is a time bucket (0.77 s at 160x48, 1.7 s at 80x24) holding the bucket's maximum, so peaks survive. Adjacent non-empty buckets are joined by a straight segment; an empty bucket or a NaN breaks the line. Pure function `plot_points(series, width_dots, now)`.
 - y range `0 .. max(peak, floor) x 1.15`, `floor` 1.0 by default.
-- Up to two series per plot (ACCEPTANCE and DEPTH share one); the title is built from the metrics' labels and units, so ` PREFILL  62.9 tok/s ` and ` ACCEPTANCE  2.41 / DEPTH 3.00 ` need no per-panel code. In Mono and 16 colours the second series is drawn on every other dot column so it differs without colour.
-- `Meter` draws eighth-block bars with the track as cell background (or `░` where there is none); `SplitBar` draws KV in use / cached / free.
+- Up to two series per plot; the title is built from the metrics' labels and units, so ` PREFILL  62.9 tok/s ` and ` ACCEPTANCE  2.41 / DEPTH 3.00 ` need no per-panel code. In Mono and 16 colours the second series is drawn on every other dot column.
+- `Meter` draws eighth-block bars on the track; `SplitBar` draws KV in use / cached / free.
 
 ---
 
 ## 3. Data
 
-### 3.1 Sources and endpoints
+### 3.1 Endpoints and transport
 
 | Call | When | Used for | Notes |
 |---|---|---|---|
-| `GET /metrics?format=prometheus` | every interval | everything in section 3.2 | Always send `?format=`: without it the `Accept` header decides (`helios/src/server/metrics.rs:203-252`; a bad value is a 400). About 50 KB and 772 lines in a real capture from a pre-`v0.7.5` build; `v0.7.7`'s request histograms add roughly 400 lines (counted from their bucket arrays in `metrics.rs` [U: re-measure on a live `v0.7.7`]); up to about 120 KB for wide-draft models [R]. Unauthenticated. |
-| `GET /v1/models` | first success, after any failure, and when the boot id changes | model name `data[0].root`, else `data[0].id`; `data[0].flare.max_concurrency` (the exact request-slot total, `models.rs:107`); `max_model_len` | Behind Flare's auth layer (`server.rs:1099-1102` puts only `/health`, `/metrics`, `/v1/worker` outside it). `Authorization: Bearer` from `FLARE_TOP_API_KEY` only, never argv, sent only to `/v1/*`. A 401 is stored as "no name, no slot total" and not retried until the next failure or boot-id change. Flare returns exactly one card (`models.rs:455-457`), so flare-top shows `root`; if several ever appear it joins their ids with ` + `. |
-| `/health`, `/v1/worker`, `/metrics?format=json` | not in v1 | later plug-ins | `flare_sleeping` and `flare_async_transfer_last_error` already carry the actionable states. `/health` answers 503 when the runtime is unhealthy while `/metrics` may still answer; no metric carries that state. |
+| `GET /metrics?format=prometheus` | every interval | everything in section 3.2 | Always send `?format=`: without it the `Accept` header decides, and a bad value is a 400. About 50 KB and 770 lines; `v0.7.7`'s request histograms add roughly 400 lines; up to about 120 KB for wide-draft models. Unauthenticated. |
+| `GET /v1/models` | first success, after any failure, and when the boot id changes | model name `data[0].root`, else `data[0].id`; `data[0].flare.max_concurrency` (exact request-slot total); `max_model_len` | Behind Flare's auth layer (only `/health`, `/metrics` and `/v1/worker` are outside it). `Authorization: Bearer` from `FLARE_TOP_API_KEY` only, sent only to `/v1/*`. A 401 means no name and no slot total, not retried until the next failure or boot-id change. Several cards are joined with ` + `. |
+| `/health`, `/v1/worker`, `/metrics?format=json` | not in v1 | later plug-ins | `flare_sleeping` and `flare_async_transfer_last_error` carry the actionable states. |
 
-**Why Prometheus text, not JSON.** Text carries what JSON lacks: uptime, boot id, free and retiring slots, HTTP in-flight, offload, engram and process metrics. The JSON snapshot (34 keys before `first_response`) is a viable lite source for the Overview and the KV figures: it has the KV breakdown (`cached_pages`, `cached_pages_pinned`, `cached_pages_idle`, `request_kv_pages`, `reserved_kv_pages`, `free_pages`, `total_pages`, `page_tokens`), `first_response`, `sleep{is_sleeping,level}`, `learned_drafter` and 23 `input_*` counters (`metrics.rs:101-198`, `server.rs:1717-1740`). Its weak points are that "metric absent" is invisible when it is deserialised into the `Snapshot` struct (`#[serde(default)]` makes missing fields 0; reading through `serde_json::Value` keeps absence visible) and that Flare's text and JSON can differ in naming. JSON is 1.6 KB against 50 KB, which only matters over a slow tunnel; it can be a separate `Source` later.
+**Prometheus text, not JSON.** The text carries what the JSON snapshot lacks: uptime, boot id, free and retiring slots, HTTP in-flight, offload, engram and process metrics. Deserialising the JSON into Flare's struct turns absent fields into 0. The JSON (1.6 KB) can be a separate `Source` later.
 
-**Transport.** One keep-alive `ureq` agent per source thread, plain HTTP/1.1 (Flare builds axum with `http1` only and no compression layer, `helios/Cargo.toml:60`). Global timeout 2 s, connect timeout 750 ms, `.proxy(None)` so loopback never goes through `$http_proxy` (without it ureq 3.6 reads `http_proxy` and a loopback poll fails [V]), `http_status_as_error(false)` so flare-top classifies statuses itself, body capped at 4 MiB into a reused buffer (a 5 MiB body is rejected [V]). A refused port is classified in 0.2 ms and a black hole times out at 2.03 s [V]. `--url` accepts `host:port`, a trailing `/` or `/v1`; `https://` is refused with a message suggesting a local port-forward; any user and password in the URL are stripped from every displayed or logged form. The default is `http://127.0.0.1:8000` (`helios/src/server/config.rs:617`).
+**Transport.** One keep-alive `ureq` agent per source thread, plain HTTP/1.1 (Flare serves `http1` only, no compression). Global timeout 2 s, connect timeout 750 ms, `.proxy(None)` so loopback never goes through `$http_proxy`, `http_status_as_error(false)` so flare-top classifies statuses itself, body capped at 4 MiB in a reused buffer. URL handling is in section 7.1. Default `http://127.0.0.1:8000`.
 
-**Why 2 s.** Flare serves HTTP on two tokio worker threads shared with streaming (`server.rs:774`). A timeout equal to the interval would show UNREACHABLE whenever it is merely busy. Each source polls sequentially, so requests never overlap. The next poll starts at the previous start plus the interval (fixed delay, no catch-up burst). If latency exceeds the interval the header shows `slow 1.4 s`. UNREACHABLE appears only on error or timeout. Retry is every interval with no backoff: a refused loopback connection costs about 4 ms [R].
+**Timeout and cadence.** Flare serves HTTP on two tokio worker threads shared with streaming, so a timeout equal to the interval would show UNREACHABLE whenever it is merely busy. Each source polls sequentially; the next poll starts at the previous start plus the interval (fixed delay, no catch-up burst). Latency above the interval shows `slow 1.4 s`; UNREACHABLE appears only on error or timeout. Retry every interval, no backoff.
 
-**Safe to leave running.** `/metrics`, `/health` and `/v1/models` never call `touch_activity` (defined at `server.rs:418`; its callers are generation admission, `:1958` and `:1975`, the wake and sleep paths, `:1254`, `:1424`, `:1463-1508`, and `websocket.rs:316`), so polling never wakes a sleeping server or resets its idle-sleep timer.
+**Safe to leave running.** `/metrics`, `/health` and `/v1/models` never touch Flare's activity timer, so polling never wakes a sleeping server or resets its idle-sleep timer.
 
-**No version endpoint.** Flare has no `/version`, build-info metric or version header. Capability is detected by metric presence. Release gating is real [V: names diffed across the `v0.6.0`, `v0.7.4` and `v0.7.5` tags of `helios/src/server/metrics.rs`]: async-transfer metrics exist at `v0.6.0`; the device and host KV page gauges first appear in `v0.7.4`; `flare_swapped_requests`, `flare_requests_finished_total`, `flare_kv_cache_usage_ratio`, `flare_request_kv_pages`, `flare_reserved_kv_pages` and `flare_speculative_draft_tokens` first appear in `v0.7.5`; the request histograms (`flare_time_to_first_token_seconds`, `flare_time_to_first_response_seconds`, `flare_time_per_output_token_seconds`, `flare_inter_token_latency_seconds`, `flare_request_{e2e,queue,prefill,decode,inference}_seconds` and token-count histograms), `flare_admission_rejections_total{reason}` and `flare_parked_requests` first appear in `v0.7.7` [V: every quoted name in `metrics.rs` diffed between `a0df39b`, `v0.7.6` and `v0.7.7`; `v0.7.6` adds none that flare-top uses, and no name is removed or renamed]. `flare_sleeping` and `process_*` live in other files and stay [R]. The owner's installed build is `flare-inference-local 0.7.4.r20261214.g15547d8`: 63 commits after `v0.7.4` and 35 before `v0.7.5` [V: `gh api compare`]. Its capture has `swapped_requests` and `requests_finished_total` but lacks `flare_kv_cache_usage_ratio` and `request_kv_pages`, as expected for that position. Hiding a panel when its metrics are missing is therefore mandatory. The README names the tested Flare release, `v0.7.7`.
+**Capability by presence.** Flare has no version endpoint, build-info metric or version header; capability is detected by metric presence, and a panel hides when its metrics are missing. Release gating: async-transfer metrics from `v0.6.0`; device and host KV page gauges from `v0.7.4`; `flare_swapped_requests`, `flare_requests_finished_total`, `flare_kv_cache_usage_ratio`, `flare_request_kv_pages`, `flare_reserved_kv_pages` and `flare_speculative_draft_tokens` from `v0.7.5`; the request histograms, `flare_admission_rejections_total{reason}` and `flare_parked_requests` from `v0.7.7`.
 
 ### 3.2 Flare figures
 
-Names are the Prometheus series; `Σ` means summed over labels; "rate" means per-second over the rate window. A `Metric` const exists for each row, declared in `flare/metrics.rs`; the const's id is the Prometheus name.
+Names are the Prometheus series; `Σ` is a sum over labels; "rate" is per second over the rate window. Each row is a `Metric` const in `flare/metrics.rs` whose id is the Prometheus name. Every figure is optional.
 
 **Header and state**
 
 | Figure | Series | Notes |
 |---|---|---|
 | State badge | `flare_active_requests`, `flare_sleeping`, source health | section 2.11 |
-| Uptime | `flare_uptime_seconds` | gauge; whole seconds since the HTTP listener started, not process or model-load time |
+| Uptime | `flare_uptime_seconds` | whole seconds since the HTTP listener started |
 | Boot id (not shown) | `process_start_time_seconds` | restart detection (section 3.5) |
-| Model | `/v1/models` | see 3.1 |
+| Model | `/v1/models` | section 3.1 |
 
 **Overview**
 
@@ -397,11 +365,11 @@ Names are the Prometheus series; `Σ` means summed over labels; "rate" means per
 |---|---|---|
 | PREFILL tok/s | `flare_prefill_tokens_total` | counter rate |
 | GENERATION tok/s | `flare_generated_tokens_total` | counter rate |
-| VERIFY steps/s | `flare_speculative_rounds_total{batch,width}` | Σ then rate. The family is skipped for batch 0 and for any batch whose rounds are all 0 (`metrics.rs:1264-1288`), so it is absent before the first speculative round and for ever on a non-speculative model. The scanner therefore reports a total of 0 when `flare_speculative_draft_tokens` (always emitted, 0 when speculation is off, `:1293`) is present and the family is not. VERIFY is visible when that gauge or any rounds series has been seen. |
-| ACCEPTANCE (drafts per round) | `flare_accepted_draft_tokens_total`, `flare_draft_request_rounds_total` | Δ accepted ÷ Δ rounds; both counters are always emitted |
+| VERIFY steps/s | `flare_speculative_rounds_total{batch,width}` | Σ then rate. The family is absent before the first speculative round and on a non-speculative model; the scanner reports a total of 0 when `flare_speculative_draft_tokens` (always emitted) is present and the family is not. Visible when that gauge or any rounds series has been seen. |
+| ACCEPTANCE (drafts per round) | `flare_accepted_draft_tokens_total`, `flare_draft_request_rounds_total` | Δ accepted ÷ Δ rounds |
 | DEPTH (drafts per step) | `flare_verification_draft_tokens_total`, `flare_verification_request_rounds_total` | Δ drafts ÷ Δ rounds |
-| Ledger 1 | `flare_active_requests`, `flare_pending_requests`, `flare_free_request_slots`, `flare_requests_completed_total`, `flare_requests_failed_total`, `flare_first_response_median_seconds` | gauges; totals as exact integers; `1ST RESP 0.42 s` (60 s median) appended when present. The median series disappears after 60 s idle (the companion `flare_first_response_samples` stays). |
-| Ledger 2 | `flare_prefill_tokens_total`, `flare_generated_tokens_total`, `flare_cache_reused_tokens_total`; WEIGHTS | totals; weights `≈` estimate, omitted when `flare_decode_weight_bytes` is 0 |
+| Ledger 1 | `flare_active_requests`, `flare_pending_requests`, `flare_free_request_slots`, `flare_requests_completed_total`, `flare_requests_failed_total`, `flare_first_response_median_seconds` | gauges; totals as exact integers; `1ST RESP 0.42 s` (60 s median) when present; the median disappears after 60 s idle |
+| Ledger 2 | `flare_prefill_tokens_total`, `flare_generated_tokens_total`, `flare_cache_reused_tokens_total`; WEIGHTS | totals; weights `≈`, omitted when `flare_decode_weight_bytes` is 0 |
 | Ledger 3 | `flare_cached_kv_tokens`, `flare_free_kv_tokens`, `flare_total_kv_tokens` | gauges |
 | Ledger 4 | `flare_host_cache_hits_total`, `flare_host_cache_reused_tokens_total`, `flare_host_cache_memory_records`, `flare_host_cache_disk_records`, `flare_host_cache_bytes_out_total`, `flare_host_cache_bytes_in_total` | totals; bytes as GiB |
 
@@ -409,114 +377,108 @@ Names are the Prometheus series; `Σ` means summed over labels; "rate" means per
 
 | Panel | Series |
 |---|---|
-| Requests | `flare_active_requests`, `flare_pending_requests`, `flare_free_request_slots`, `flare_parked_requests` (waiting for readmission; `v0.7.7`), `flare_swapped_requests` (its KV-preempted subset, so never above parked), `flare_retiring_request_slots`; `flare_admission_rejections_total{reason}` (`v0.7.7`; reasons `http_slots`, `generation_capacity`, `request_queue`, read as labels and never hard-coded; shown as the 60 s delta per reason); `flare_requests_admitted_total`, `_completed_`, `_failed_`, `_cancelled_total`; `flare_preemptions_total`; `flare_requests_finished_total{finish_reason}`; `flare_http_inflight_requests`, `flare_http_request_capacity`, `flare_http_requests_total{api}`; `flare_generated_tokens_last_minute`; `flare_first_response_median_seconds`, `_samples`. Slots bar total: `max_concurrency` from `/v1/models` (exact), else active + free marked `≈` (a slot can be both live and retiring, so the sum is not guaranteed). |
-| Latency (`v0.7.7`) | Histograms, each a `_bucket{le}` family plus `_sum` and `_count`: `flare_time_to_first_token_seconds` (scheduler arrival to first generated token), `flare_inter_token_latency_seconds` (one observation per committing step after the first), `flare_time_per_output_token_seconds` (decode time ÷ tokens after the first), `flare_request_e2e_seconds` (admission to completed response), `flare_request_queue_seconds`. Flare observes them once per completed request (`metrics.rs:755-800` at `v0.7.7`), with fixed buckets: 1 ms to 2560 s for request times, 1 ms to 2.5 s for token times (`metrics.rs:298-313`). Shown as p50 and p95 over the last 60 s plus the number of requests completed in that window; the title reads `LATENCY  p50 / p95 · 60 s` so the window is never implied. Hidden when the histograms are absent. |
-| Engine | `flare_scheduler_execution_nanoseconds_total{reason}`, `flare_scheduler_executions_total{reason}`. Always on (updated whether or not Flare's own dashboard runs [V by the fact-check]). Busy = rate of Σ ns ÷ 1e9, shown as a percentage clamped to 100 (raw execution time, which includes readiness stalls); step = ΔΣ ns ÷ ΔΣ executions, in ms (about 56 ms for `ordinary` in the capture). |
-| KvBar | `flare_total_kv_tokens`, `flare_free_kv_tokens`, `flare_cached_kv_tokens`; exact pressure `flare_request_kv_pages`, `flare_reserved_kv_pages`, `flare_total_kv_pages`; `flare_cached_kv_pages_pinned` (not reclaimable) and `_idle` (reclaimable); tiers `flare_device_kv_pages`, `flare_free_device_kv_pages`, `flare_host_kv_pages`, `flare_free_host_kv_pages`, `flare_kv_page_tokens` (host tier shown when `flare_host_kv_pages` is above 0); `flare_kv_cache_usage_ratio` when present. |
+| Requests | `flare_active_requests`, `flare_pending_requests`, `flare_free_request_slots`, `flare_parked_requests` (waiting for readmission), `flare_swapped_requests` (its KV-preempted subset), `flare_retiring_request_slots`; `flare_admission_rejections_total{reason}` (`http_slots`, `generation_capacity`, `request_queue`; read as labels, shown as the 60 s delta per reason); `flare_requests_admitted_total`, `_completed_`, `_failed_`, `_cancelled_total`; `flare_preemptions_total`; `flare_requests_finished_total{finish_reason}`; `flare_http_inflight_requests`, `flare_http_request_capacity`, `flare_http_requests_total{api}`; `flare_generated_tokens_last_minute`; `flare_first_response_median_seconds`, `_samples`. Slots bar total: `max_concurrency` from `/v1/models`, else active + free marked `≈`. |
+| Latency | Histograms (`_bucket{le}`, `_sum`, `_count`): `flare_time_to_first_token_seconds` (scheduler arrival to first generated token), `flare_inter_token_latency_seconds` (one observation per committing step after the first), `flare_time_per_output_token_seconds` (decode time ÷ tokens after the first), `flare_request_e2e_seconds` (admission to completed response), `flare_request_queue_seconds`. Observed once per completed request; fixed buckets from 1 ms to 2560 s for request times and 1 ms to 2.5 s for token times. Shown as p50 and p95 over the last 60 s plus the number of requests completed in that window, titled `LATENCY  p50 / p95 · 60 s`. |
+| Engine | `flare_scheduler_execution_nanoseconds_total{reason}`, `flare_scheduler_executions_total{reason}`. Busy = rate of Σ ns ÷ 1e9 as a percentage clamped to 100; step = ΔΣ ns ÷ ΔΣ executions, in ms. |
+| KvBar | `flare_total_kv_tokens`, `flare_free_kv_tokens`, `flare_cached_kv_tokens`; `flare_request_kv_pages`, `flare_reserved_kv_pages`, `flare_total_kv_pages`; `flare_cached_kv_pages_pinned` (not reclaimable) and `_idle` (reclaimable); `flare_device_kv_pages`, `flare_free_device_kv_pages`, `flare_host_kv_pages`, `flare_free_host_kv_pages`, `flare_kv_page_tokens` (host tier shown when `flare_host_kv_pages` is above 0); `flare_kv_cache_usage_ratio` |
 | PrefixCache | `flare_cache_lookups_total`, `flare_cache_hits_total`, `flare_cache_reused_tokens_total` |
-| HostCache | throughput is the rate of `flare_host_cache_bytes_in_total` and `_bytes_out_total`; `flare_host_cache_memory_bytes`, `flare_host_cache_disk_bytes`; hit rate from `flare_host_cache_hits_total` ÷ `flare_host_cache_lookups_total`; `flare_host_cache_store_failed_total`, `flare_host_cache_fetch_failed_total` (Notice on a delta). The gauges `flare_host_cache_{in,out}bound_bytes_per_second` are not throughput: each is the median of the last three transfers, seeded with a constant (3e9 or 20e9) and drifting back to the seed while idle (`selene/src/levels.rs:38-95`, `store.rs:535-536`). If shown at all they are labelled `est. link speed`. |
-| Offload (per `{channel,rank}`, summed) | `flare_async_transfer_bytes_host_to_dev_total` (RAM→GPU, with plot), `_bytes_disk_to_host_total`, `_bytes_disk_to_dev_total`; `flare_async_transfer_device_pool_bytes`, `_host_pool_bytes`; `flare_async_transfer_submitted_cmds_total`, `_completed_`, `_rejected_`, `_canceled_cmds_total`; `flare_async_transfer_last_error` (max) |
+| HostCache | throughput is the rate of `flare_host_cache_bytes_in_total` and `_bytes_out_total`; `flare_host_cache_memory_bytes`, `flare_host_cache_disk_bytes`; hit rate `flare_host_cache_hits_total` ÷ `flare_host_cache_lookups_total`; `flare_host_cache_store_failed_total`, `flare_host_cache_fetch_failed_total` (Notice on a delta). `flare_host_cache_{in,out}bound_bytes_per_second` are link-speed estimates, not throughput; if shown they are labelled `est. link speed`. |
+| Offload (per `{channel,rank}`, summed) | `flare_async_transfer_bytes_host_to_dev_total` (RAM→GPU, plotted), `_bytes_disk_to_host_total`, `_bytes_disk_to_dev_total`; `flare_async_transfer_device_pool_bytes`, `_host_pool_bytes`; `flare_async_transfer_submitted_cmds_total`, `_completed_`, `_rejected_`, `_canceled_cmds_total`; `flare_async_transfer_last_error` (max) |
 | Engram | `flare_engram_row_cache_hits_total`, `_misses_total`, `_bytes`, `_resident_rows`, `_capacity_rows`; `flare_engram_disk_bytes_total`; `flare_engram_gather_outcomes_total{outcome}` |
 | FlareProcess | `process_cpu_seconds_total` (rate x 100 = CPU %, 100% is one core), `process_resident_memory_bytes`, `process_open_fds` |
 
-`flare_async_transfer_last_error` codes: 0 ok, 1 invalid opcode, 2 invalid priority, 3 extent out of range, 4 completion slot out of range, 5 unaligned, 6 host range out of bounds, 7 device range out of bounds, 8 length mismatch, 9 I/O failure, 10 CUDA failure, 11 ring overrun (fatal), 12 invalid signal value. Codes 9, 10, 11 are fatal channel faults (`async_transfer/ring.rs:141-183`). The series is a latch: it holds the most recent non-zero code until the process restarts (section 2.11).
-
-Other always-on Flare series worth a later plug-in each, none needed in v1: `flare_replay_readiness_wait_nanoseconds_total` and `flare_grammar_readiness_wait_nanoseconds_total` (share of time stalled on embeddings or grammar), `flare_speculative_drafts_total{depth,source,outcome}` (per-depth acceptance), `flare_graph_launches_total{kind}` (prefill, decode, speculative, mixed mix), `flare_frontend_active_workers` ÷ `flare_frontend_worker_capacity` (CPU tokenizer and image workers), `flare_engram_gather_source_nanoseconds_total{source}`, `flare_reasoning_budget_cuts_total`.
-
-The earlier spec's 59 metric names all exist at `a0df39b` and at `v0.7.7` [V]. Everything is optional.
+`flare_async_transfer_last_error` codes: 0 ok, 1 invalid opcode, 2 invalid priority, 3 extent out of range, 4 completion slot out of range, 5 unaligned, 6 host range out of bounds, 7 device range out of bounds, 8 length mismatch, 9 I/O failure, 10 CUDA failure, 11 ring overrun, 12 invalid signal value. 9, 10 and 11 are fatal channel faults. The value holds the most recent non-zero code until the process restarts.
 
 ### 3.3 GPU figures
 
-NVML is reached only through `nvml-wrapper` 0.13.0, whose method names below were confirmed in its source and run on an RTX PRO 2000 Blackwell (driver 620.85.02) [V]. Missing readings are `None`, never 0.
+NVML is reached only through `nvml-wrapper` 0.13. Missing readings are `None`, never 0.
 
 | Figure | `nvml-wrapper` call | Tier |
 |---|---|---|
 | Name, UUID, PCI bus id | `Device::name`, `uuid`, `pci_info` (not supported on integrated GPUs) | static |
 | GPU utilisation % | `utilization_rates().gpu` | fast |
-| Memory-controller busy % | `utilization_rates().memory` (busy time, as `nvml.h` defines it; not bandwidth. Flare's own comments call it bandwidth, which is loose, so flare-top labels it `mem busy`) | fast |
-| Memory used / total / reserved | `memory_info()`: `used` (what `nvidia-smi` shows), `total`, `reserved` (detail only). `total − free` is `used + reserved`, 400 MiB higher on the test GPU, so flare-top does not use it [V] | fast |
+| Memory-controller busy % | `utilization_rates().memory` (busy time, not bandwidth; labelled `mem busy`) | fast |
+| Memory used / total / reserved | `memory_info()`: `used` (what `nvidia-smi` shows), `total`, `reserved` (detail only) | fast |
 | Power draw, enforced limit | `power_usage()`, `enforced_power_limit()` (mW) | fast |
 | Temperature; slowdown threshold | `temperature(Gpu)`; `temperature_threshold(Slowdown)` | fast; static |
-| SM and memory clock, current | `clock_info(SM)`, `clock_info(Memory)` | fast |
-| Max clocks | `max_clock_info(..)` (about 1.3 ms each) | static |
+| SM and memory clock | `clock_info(SM)`, `clock_info(Memory)` | fast |
+| Max clocks | `max_clock_info(..)` | static |
 | P-state | `performance_state()` | fast |
 | Throttle reasons | `current_throttle_reasons()` bitmask, decoded in `gpu/throttle.rs` | fast |
 | PCIe link, current | `current_pcie_link_gen()`, `current_pcie_link_width()` | fast |
-| PCIe link, maximum | `max_pcie_link_gen()`, `max_pcie_link_width()` (system-limited; labelled `link max`) | static |
-| PCIe RX/TX | `pcie_throughput(Receive\|Send)`: a 20 ms sample taken every 2 s, not an average; shown as `now`, never plotted | own `PcieSource` |
+| PCIe link, maximum | `max_pcie_link_gen()`, `max_pcie_link_width()` (labelled `link max`) | static |
+| PCIe RX/TX | `pcie_throughput(Receive\|Send)`: a 20 ms sample every 2 s, shown as `now`, never plotted | own `PcieSource` |
 | NVENC/NVDEC % | `encoder_utilization()`, `decoder_utilization()` (shown when non-zero) | fast |
 | Fan % | `fan_speed(0)` gated by `num_fans()` | medium, every fifth round |
 | Processes | `running_compute_processes()`, `running_graphics_processes()`, `mps_running_compute_processes()`; names from `/proc/<pid>/comm` | medium, 2 s |
 | Versions (diagnostics) | `sys_driver_version()`, `sys_nvml_version()` | once |
-| Unified memory | `/proc/meminfo` `MemTotal`, `MemAvailable`, clamped by cgroup v2 `memory.max` and `memory.current` when set (`gpu/unified.rs`) | fast, integrated GPUs only |
+| Unified memory | `/proc/meminfo` `MemTotal`, `MemAvailable`, clamped by cgroup v2 `memory.max` and `memory.current` (`gpu/unified.rs`) | fast, integrated GPUs only |
 
 Rules.
-- **Keys.** GPUs are keyed by UUID and shown by NVML index (what `nvidia-smi` shows). Handles are re-resolved by UUID on every poll (about 1 µs [R]). `--gpu` accepts an index, a UUID prefix or a PCI bus id.
-- **Throttle decode** (raw bits): Alert 0x8 hardware slowdown, 0x40 hardware thermal, 0x80 hardware power brake; Notice 0x20 software thermal; Quiet 0x1 idle, 0x2 application clocks, 0x4 software power cap, 0x10 sync boost, 0x100 display clock. The wrapper drops bits 0x200 (board limit) and 0x400 (reliability); showing them needs a raw-call shim with `unsafe`, which is post-v1.
-- **Integrated GPUs** (GB10, Tegra). NVML memory and PCI queries return `NOT_SUPPORTED` there [U: third-party reports, no hardware here]. A GPU is classed integrated only when `memory_info()` returns `NotSupported`, `total == 0` or `total == u64::MAX`. Any other error (a lost GPU, a missing symbol) means `memory unavailable: <reason>` and the GPU is not reclassified. An integrated GPU's card is tagged `unified`, reads memory from `gpu/unified.rs`, and hides the PCIe row. The unified figure is clamped by the cgroup limit because raw `/proc/meminfo` over-reports inside a memory-limited container (Flare clamps the same way, `runtime_core/memory.rs:135-139`). The rule has its own tests, written from NVML's documented behaviour.
-- **Driver floor.** `nvml-wrapper` 0.13 calls `nvmlDeviceGetMemoryInfo_v2` only, with no v1 fallback. A driver without that symbol gives `FailedToLoadSymbol`, shown as `memory unavailable`. The README states the minimum driver [U: version to be found].
-- **Idle PCIe link downshifts** to Gen1 at idle; show `current / link max` and never alarm on it.
-- **Containers.** NVML may return host-namespace PIDs, so `/proc/<pid>/comm` fails: show `pid N`. A live process with 0 bytes is shown as `—`. The library is injected only when `NVIDIA_DRIVER_CAPABILITIES` includes `utility`.
-- **Cached across polls.** Static facts, and permanent per-field failures (section 3.6).
+- **Keys.** GPUs are keyed by UUID and shown by NVML index. Handles are re-resolved by UUID on every poll. `--gpu` accepts an index, a UUID prefix or a PCI bus id.
+- **Throttle decode** (raw bits): Alert 0x8 hardware slowdown, 0x40 hardware thermal, 0x80 hardware power brake; Notice 0x20 software thermal; Quiet 0x1 idle, 0x2 application clocks, 0x4 software power cap, 0x10 sync boost, 0x100 display clock. Bits 0x200 (board limit) and 0x400 (reliability) need a raw-call shim with `unsafe` and are not shown.
+- **Integrated GPUs** (GB10, Tegra). A GPU is integrated only when `memory_info()` returns `NotSupported`, `total == 0` or `total == u64::MAX`; any other error means `memory unavailable: <reason>`. An integrated GPU's card is tagged `unified`, reads memory from `gpu/unified.rs` (clamped by the cgroup limit, since raw `/proc/meminfo` over-reports in a memory-limited container) and hides the PCIe row.
+- **Driver floor.** `nvml-wrapper` 0.13 calls `nvmlDeviceGetMemoryInfo_v2` only; a driver without it gives `FailedToLoadSymbol`, shown as `memory unavailable`.
+- **Idle PCIe link downshifts** to Gen1: show `current / link max` and never alarm on it.
+- **Containers.** NVML may return host-namespace PIDs, so `/proc/<pid>/comm` fails: show `pid N`. A live process with 0 bytes shows `—`. The library is present only when `NVIDIA_DRIVER_CAPABILITIES` includes `utility`.
 
-### 3.4 Parsing rules
+### 3.4 Parsing
 
-The Prometheus parser is hand-written (about 85 lines), scans line by line, and allocates only the result.
-- Skip blank and `#` lines. Take the name up to `{` or space and look it up in a `HashMap<&str, &Metric>` that `FlareSource` builds once from its `metrics()` slice (the Prometheus name is the metric id; about 770 lookups per scrape, an estimated 25 µs [U, re-measure in M1]). Unknown names are ignored.
-- **Kind and aggregation come from the `Metric` itself**, not from `# TYPE` or the `_total` suffix. Six Flare families are untyped and `flare_host_cache_slots_total` is a gauge. `Agg` is `One`, `Sum` (all label sets), `Max` (`flare_async_transfer_last_error`), `ByLabel("api")` for per-instance values, or `Buckets` for a histogram.
-- **Histograms.** A `_bucket` family is declared with `Agg::Buckets` and folds by `le` into one cumulative vector per scrape: `le` is parsed as a number, `+Inf` sorts last, and the vector is checked to be non-decreasing (otherwise the scrape's histogram is dropped as malformed). Flare's bounds are fixed per family (21 for request times, 19 for token times), so a vector is at most a few dozen entries and the 64-instance cap never applies. `_sum` and `_count` are ordinary counters.
-- **`One`, `Sum` and `Max` fold inside the scanner with O(1) state and have no cap**: a wide speculative model can emit more than 64 `{batch,width}` series (batch up to 64 times width up to the token capacity), and Flare's own `verify_steps` sums every width of every batch. Only `ByLabel` stores instances, capped at 64 per metric; beyond that the panel says `+N more`. A fixture with 200 `{batch,width}` series asserts the sum.
-- Handle label values with `\\`, `\"`, `\n` escapes and `}` inside quotes; ignore a trailing timestamp; treat `NaN` and `±Inf` as unknown.
-- Flare violates the exposition grouping rule (`packed_records_total` appears twice, lines 61 and 70 of a capture [V]). The parser is name-keyed and does not rely on grouping.
-- Do not hard-code label value sets (`api` grew from 7 to 9, `kind` from 9 to 12).
-- Every non-comment line is exactly one of matched, unknown or malformed. Malformed means no parsable name or value. Counts are kept as a fact and shown as `skipped N lines`.
-- Parsing 50 KB takes about 50 µs with a 26-row table [V].
+The Prometheus scanner is hand-written, scans line by line and allocates only its result.
+- Skip blank and `#` lines. Take the name up to `{` or space and look it up in a `HashMap<&str, &Metric>` built once from the source's `metrics()` slice. Unknown names are ignored.
+- **Kind and aggregation come from the `Metric`**, not from `# TYPE` or the `_total` suffix (some Flare families are untyped; `flare_host_cache_slots_total` is a gauge). `Agg` is `One`, `Sum` (all label sets), `Max` (`flare_async_transfer_last_error`), `ByLabel("api")` for per-instance values, or `Buckets` for a histogram.
+- **Histograms.** A `_bucket` family declared `Agg::Buckets` folds by `le` into one cumulative vector per scrape: `le` parsed as a number, `+Inf` last, the vector checked to be non-decreasing (otherwise that histogram is dropped as malformed). `_sum` and `_count` are ordinary counters.
+- **`One`, `Sum` and `Max` fold in the scanner with O(1) state and no cap**, since a wide speculative model can emit more than 64 `{batch,width}` series. Only `ByLabel` stores instances, capped at 64 per metric; beyond that the panel says `+N more`.
+- Label values: `\\`, `\"`, `\n` escapes and `}` inside quotes. A trailing timestamp is ignored. `NaN` and `±Inf` are unknown.
+- Flare repeats some families out of group (`packed_records_total`); the scanner is name-keyed and does not rely on grouping.
+- Label value sets are never hard-coded.
+- Every non-comment line is matched, unknown or malformed (no parsable name or value). Counts are kept and shown as `skipped N lines`.
 
 ### 3.5 Derived figures
 
 | Figure | Formula | Unknown when |
 |---|---|---|
-| Counter rate | `(total − baseline.total) / (t − baseline.t)`; baseline is the oldest sample within `W x 1.25` of the newest, where `W = max(2 s, 2 x interval)` | first sample after start or gap (shown `—`) |
-| Acceptance | `Δaccepted_draft_tokens / Δdraft_request_rounds` over the window | `Δrounds == 0` |
-| Depth | `Δverification_draft_tokens / Δverification_request_rounds` (counts zero-draft rounds, so a non-speculative stream reads 0.00 while rounds run) | `Δrounds == 0` |
+| Counter rate | `(total − baseline.total) / (t − baseline.t)`; baseline is the oldest sample within `W x 1.25` of the newest, `W = max(2 s, 2 x interval)` | first sample after start or a gap |
+| Acceptance | `Δaccepted_draft_tokens / Δdraft_request_rounds` | `Δrounds == 0` |
+| Depth | `Δverification_draft_tokens / Δverification_request_rounds` (counts zero-draft rounds, so a non-speculative stream reads 0.00) | `Δrounds == 0` |
 | Weight bandwidth | `verify steps/s x flare_decode_weight_bytes / 1e9` GB/s, marked `≈` | `decode_weight_bytes == 0` or no rate |
 | Prefix hit rate | `Δcache_hits / Δcache_lookups` | `Δlookups == 0` |
 | Host cache hit rate | `Δhost_cache_hits / Δhost_cache_lookups` | `Δlookups == 0` |
 | Engram hit rate | `Δhits / (Δhits + Δmisses)` | denominator 0 |
-| KV in use | `(request_kv_pages + reserved_kv_pages) / total_kv_pages` (Flare's own definition, `metrics.rs:1795-1806`) when those series exist, else `flare_kv_cache_usage_ratio`, else `total − cached − free` marked `≈` (it can include snapshot backing pages) | `total` absent |
+| KV in use | `(request_kv_pages + reserved_kv_pages) / total_kv_pages` when present, else `flare_kv_cache_usage_ratio`, else `total − cached − free` marked `≈` | `total` absent |
 | Engine busy | `rate(Σ scheduler_execution_nanoseconds_total) / 1e9`, clamped to 1 | no rate |
 | Step time | `ΔΣ execution ns / ΔΣ executions`, in ms | `Δexecutions == 0` |
-| Failures per minute | `Δfailed x 60 / Δt` over the window | no rate |
+| Failures per minute | `Δfailed x 60 / Δt` | no rate |
 | Flare CPU % | `Δprocess_cpu_seconds_total / Δt x 100` | no rate |
 | Host cache GB/s | rate of `flare_host_cache_bytes_in_total` and `_out_total` | no rate |
-| Latency p50, p95 | Prometheus `histogram_quantile` over the 60 s delta of the cumulative bucket vector: find the first bucket whose delta count reaches `q x Δcount`, then interpolate linearly between its lower bound (0 for the first bucket) and its upper bound. A quantile that lands in the `+Inf` bucket reads as the highest finite bound, as Prometheus does. Values are bucket estimates; the help overlay says so | `Δcount == 0` in the window (no request completed), or a bucket regressed (restart) |
+| Latency p50, p95 | `histogram_quantile` over the 60 s delta of the cumulative buckets: the first bucket whose delta count reaches `q x Δcount`, linearly interpolated between its lower bound (0 for the first bucket) and its upper bound; a quantile in the `+Inf` bucket reads as the highest finite bound. The help overlay says these are bucket estimates. | `Δcount == 0` in the window, or a bucket regressed |
 
-An unknown derived value is `None`: the figure prints `—` and the plot leaves a gap. It is never plotted as 0.
+An unknown derived value is `None`: the figure prints `—` and the plot leaves a gap.
 
-**Restart handling.** A restart of the Flare source is any of: `process_start_time_seconds` moved **forward by more than 5 s**, `flare_uptime_seconds` decreased, or a raw per-instance counter went backwards. The start time is boot time (`/proc/stat` `btime`) plus start ticks (`eos/src/process.rs:88-89`), and `btime` follows the wall clock, so an NTP step or a VM resume changes it while the process keeps running; strict inequality would fire a false restart. Regression is checked on raw per-instance values, never on a `Sum`, so a label that drops out or the 64-instance cap does not look like a restart. `FlareSource` folds the first two rules into `Batch::boot_id`; the `Store` detects counter regression generically. On restart the `Store` clears every rate baseline of that source, appends a NaN gap to each of its series, and the header shows `↻ restarted` for 10 s. History is kept. Rates are never negative. `r` clears history explicitly. Tests: plus or minus 2 s of start-time jitter and a sum that loses one label are not restarts.
+**Restart.** A restart of the Flare source is any of: `process_start_time_seconds` moved forward by more than 5 s, `flare_uptime_seconds` decreased, or a raw per-instance counter went backwards. The start time follows the wall clock (boot time plus start ticks), so an NTP step or VM resume moves it while the process runs; hence the 5 s tolerance. Regression is checked on raw per-instance values, never on a `Sum`. `FlareSource` folds the first two rules into `Batch::boot_id`; the `Store` detects counter regression generically. On restart the `Store` clears that source's rate baselines, appends a NaN gap to its series, and the header shows `↻ restarted` for 10 s. History is kept; `r` clears it. Rates are never negative.
 
-**Gaps.** A silence longer than `max(10 s, 5 x interval)` (pause, outage) restarts the baseline, so no rate averages across the hole.
+**Gaps.** A silence longer than `max(10 s, 5 x interval)` restarts the baseline, so no rate averages across the hole.
 
-**Pause.** `Space` drops incoming samples and freezes `Store::now`. Sources keep polling, so no control channel is needed. On resume the `Store` appends a NaN gap to all series and clears baselines, and staleness is measured from the resume time so nothing flashes `stale`.
+**Pause.** `Space` drops incoming samples and freezes `Store::now`; sources keep polling. On resume the `Store` appends a NaN gap and clears baselines, and staleness is measured from the resume time.
 
-**Timestamps.** The runner stamps each sample at the midpoint of its request (`t0 + latency / 2`). Samples never read a clock themselves, so tests inject time. The one wall-clock read is the header's local time, behind a `Clock` the app takes as a parameter.
+**Timestamps.** The runner stamps each sample at the midpoint of its request (`t0 + latency / 2`). Sources never read a clock, so tests inject time. The one wall-clock read is the header's local time, behind a `Clock` parameter.
 
-**Counters are `f64`.** Totals stay exact up to 2^53; no mapped counter approaches that (`replay_gpu_nanoseconds_total` would after about 104 days and is not mapped). A comment and a test assert this.
+**Counters are `f64`**, exact up to 2^53.
 
 ### 3.6 NVML cadence
 
-| Tier | Period | Calls | Cost [R] |
-|---|---|---|---|
-| Static | once, on the GPU thread | name, UUID, bus id, max clocks, power constraints, slowdown threshold, link maxima, versions; the integrated-GPU check | about 25 ms total |
-| Fast | every interval | utilisation, memory, power, enforced limit, temperature, SM and memory clock, P-state, throttle mask, current link, encoder, decoder | about 0.16 ms per GPU measured in release [V]; 0.45 ms reported earlier |
-| Medium | 2 s | compute, graphics and MPS process lists, merged by PID keeping the larger memory figure; `/proc/<pid>/comm`; `fan_speed` on every fifth round (1.6 ms) | about 0.27 ms |
-| PCIe | own `Source` and thread, period `max(2 s, interval)` | `pcie_throughput` RX and TX | 21 ms wall per call, 1.7 ms CPU per GPU |
+| Tier | Period | Calls |
+|---|---|---|
+| Static | once, on the GPU thread | name, UUID, bus id, max clocks, power constraints, slowdown threshold, link maxima, versions; the integrated-GPU check |
+| Fast | every interval | utilisation, memory, power, enforced limit, temperature, SM and memory clock, P-state, throttle mask, current link, encoder, decoder |
+| Medium | 2 s | compute, graphics and MPS process lists merged by PID keeping the larger memory figure; `/proc/<pid>/comm`; `fan_speed` every fifth round |
+| PCIe | own `Source` and thread, `max(2 s, interval)` | `pcie_throughput` RX and TX (about 21 ms wall per call) |
 
-GPUs are polled one after another. The 21 ms PCIe calls never share a thread with the fast tier; for 8 GPUs one PCIe round is about 170 ms of wall time, well inside its 2 s period, so no scoped threads, staggering or multipliers are needed.
+GPUs are polled one after another. The slow PCIe calls never share a thread with the fast tier.
 
-**Session.** `nvml-wrapper` loads `libnvidia-ml.so.1` at run time, so the binary starts without a driver (a failed load costs 73 µs [V]). One `Session` shared by both GPU sources owns the `Nvml` handle: it is leaked with `Box::leak` and `nvmlShutdown` is never called. Flare documents that each init/shutdown cycle leaks an eventfd unless the library is pinned (`helios/src/nvml.rs:6-11`); that was not reproduced on driver 620.85.02 (50 init and drop cycles left the fd count unchanged [V]), but leaking the handle is harmless, and it avoids `Drop for Nvml`, which calls `nvmlShutdown` and then `dlclose`s the library (`nvml-wrapper-0.13.0/src/lib.rs:1119-1129`). Leaking is safe code, unlike pinning with `libloading`. Absence is classified into `NoLibrary` (`NvmlError::LibloadingError`, which is what a missing library produces), `NoDriver` (no `/proc/driver/nvidia`), `LibraryMissingInContainer` (driver present, library missing), `InitFailed`, `NoDevices`, `Lost`, each with a one-line hint. Retry timing lives inside the source: no library or no driver every 30 s; init failures 30 s doubling to 300 s; a lost GPU probed at 1 s, 5 s, then 30 s.
+**Session.** `nvml-wrapper` loads `libnvidia-ml.so.1` at run time, so the binary starts without a driver. One `Session` shared by both GPU sources owns the `Nvml` handle; it is leaked with `Box::leak` and `nvmlShutdown` is never called (each init/shutdown cycle can leak an eventfd, and `Drop for Nvml` unloads the library). Absence is classified as `NoLibrary`, `NoDriver` (no `/proc/driver/nvidia`), `LibraryMissingInContainer`, `InitFailed`, `NoDevices` or `Lost`, each with a one-line hint. Retry: no library or driver every 30 s; init failures 30 s doubling to 300 s; a lost GPU at 1 s, 5 s, then 30 s.
 
-**Per-field errors.** `NvmlError` has no `NotReady` variant; the C codes 23 to 30 arrive as `UnexpectedVariant(code)`, and a symbol missing on an old driver is `FailedToLoadSymbol(String)`, not `FunctionNotFound` (`nvml-wrapper-0.13.0/src/error.rs:48`, `:69`, `:215`, `:265`). Permanent and cached per field: `NotSupported | FunctionNotFound | FailedToLoadSymbol(_) | UnexpectedVariant(24 | 26)`. Retried next tick: `NotFound | Timeout | InUse | UnexpectedVariant(27)`. Anything else is shown as `—` with its reason in the diagnostics and retried.
+**Per-field errors.** C codes 23 to 30 arrive as `UnexpectedVariant(code)`; a symbol missing on an old driver is `FailedToLoadSymbol(String)`. Permanent and cached per field: `NotSupported | FunctionNotFound | FailedToLoadSymbol(_) | UnexpectedVariant(24 | 26)`. Retried next tick: `NotFound | Timeout | InUse | UnexpectedVariant(27)`. Anything else shows `—`, with its reason in the diagnostics, and is retried.
 
 ---
 
@@ -539,14 +501,14 @@ GPUs are polled one after another. The 21 ms PCIe calls never share a thread wit
  exit:    Screen::drop restores the terminal; detached threads die with the process (never joined)
 ```
 
-- **One owner of state.** The UI thread owns the `Store`. There are no locks, no `Arc` on the hot path and no async runtime. Sources send owned `Batch`es.
-- **Bounded memory.** The channel holds 64 messages; sources `try_send` and drop on full. A dropped sample cannot bias a rate because every sample carries its own timestamp and exact totals. `Unavailable` (a source's last message) uses blocking `send`. Input and signal threads block on `send` so keys are never lost.
-- **No joins.** `event::read()` cannot be cancelled and NVML calls can hang, so exit never waits for threads; returning from `main` ends them.
+- **One owner of state.** The UI thread owns the `Store`. No locks, no `Arc` on the hot path, no async runtime. Sources send owned `Batch`es.
+- **Bounded memory.** The channel holds 64 messages; sources `try_send` and drop on full. A dropped sample cannot bias a rate because every sample carries its own timestamp and exact totals. `Unavailable` (a source's last message) uses blocking `send`; input and signal threads block on `send` so keys are never lost.
+- **No joins.** `event::read()` cannot be cancelled and NVML calls can hang, so exit never waits for threads.
 - **Same objects everywhere.** `--once`, `--snapshot` and tests call `poll()` synchronously; `--demo` swaps the data for synthetic.
 
 ### 4.2 Source tree
 
-One Cargo package: a library plus a thin binary, so integration tests in `tests/` can link the modules (a bin-only package cannot be imported [V]). Layers are top-level modules; layering is protected by a test, not by crate boundaries (a split into crates becomes worthwhile with a second binary or a published plug-in API). The data-model module is called `model`, not `core`: a crate-root module named `core` shadows the `core` crate (`use core::fmt` then fails [V]).
+One Cargo package: a library plus a thin binary, so integration tests link the modules. Layers are top-level modules, protected by a test rather than crate boundaries. The data-model module is `model`, not `core`, which would shadow the `core` crate.
 
 ```
 Cargo.toml        package flare-top: lib + bin; clippy.toml next to it
@@ -599,14 +561,9 @@ src/
     panels.rs     GpuBand, GpuList, GpuDetail, ProcessTable
   demo/mod.rs     --demo: scripted Prometheus text through the real parser, plus DemoBackend
 tests/            fixtures/metrics.txt, layering.rs, render.rs, contract.rs, extension.rs, cli.rs, pty.sh, cpu.sh
-docs/             ARCHITECTURE.md, ADDING-A-PANEL.md
 ```
 
-Reading order for a newcomer: `main.rs`, `app/mod.rs`, `ui/panel.rs`, `model/store.rs`, then `tests/extension.rs` and one panel.
-
 ### 4.3 Core types
-
-The draft's types and recipes A to D were compiled (edition 2024, on 1.88.0 and 1.100.1) in a scaffold, the `verify-design` prototype [V]. Three things had to change to compile and are reflected below: metrics are `const`, not `static`; the package is lib + bin; each derive is spelled out. The later shapes (`Agg` without `Buckets`, `Alarm`, `Page` as data, `Place` holding a `Page`, `summary` returning a `Vec`, recipes A to C) were compiled against stand-in types on both toolchains [V, the `constprobe` prototype]; the ratatui-bound parts (`Cx`, `render`, `Theme`) and `GpuBackend` follow the scaffold but are not recompiled [U]. M1 therefore lands `tests/extension.rs` first, as the compile gate.
 
 ```rust
 // model/metric.rs
@@ -617,7 +574,7 @@ The draft's types and recipes A to D were compiled (edition 2024, on 1.88.0 and 
 
 /// One `pub const` per figure. A panel names the const, never a string: a typo is a compile error.
 /// Identity is `id` (the Store keys by it), not the address. A `&CONST` is promoted to `&'static`, so
-/// `&[&A, &B]` can be returned from `Source::metrics()`; a reference to a `static` cannot [V].
+/// `&[&A, &B]` can be returned from `Source::metrics()`; a reference to a `static` cannot.
 /// For counters, `unit` is the unit of the rate. For Prometheus sources `id` is the series name.
 #[derive(Clone, Copy, Debug)]
 pub struct Metric { pub id: &'static str, pub label: &'static str, pub kind: Kind, pub unit: Unit, pub agg: Agg }
@@ -701,11 +658,9 @@ impl Window<'_> {
 }
 ```
 
-`Buckets` metrics are the one place the `Store` keeps raw totals over time: for each it holds the cumulative bucket vectors of the last 60 s (`QUANTILE_WINDOW`; about 10 KB per histogram at 1 s), and applies the same restart and gap rules as counters. `Window::quantile` reads them; every other `Window` method uses the rate window. `Agg::Buckets` and `Window::quantile` were added after the compile check [U]; M4, which brings the Latency panel, adds them to `tests/extension.rs`.
+`Buckets` metrics are the one place the `Store` keeps raw totals over time: the cumulative bucket vectors of the last 60 s (`QUANTILE_WINDOW`; about 10 KB per histogram at 1 s), under the same restart and gap rules as counters. `Window::quantile` reads them; every other `Window` method uses the rate window.
 
-Series are `VecDeque<(Instant, f64)>`, bounded by age (120 s), not point count, so `--interval 0.2` works. NaN is a gap. Metric ids are unique; the `Store` keys by `(id, Instance)`; a test enforces unique ids.
-
-`Series` pruning uses only APIs available on Rust 1.88 (no `VecDeque::pop_front_if`, no `fmt::from_fn`, both unstable there [V]); the MSRV job and clippy `incompatible_msrv` enforce it.
+Series are `VecDeque<(Instant, f64)>`, bounded by age (120 s), not point count. NaN is a gap. The `Store` keys by `(id, Instance)`; metric ids are unique.
 
 ### 4.4 UI types
 
@@ -752,17 +707,15 @@ pub trait Panel {                   // object safe; not Send: lives on the UI th
 }
 ```
 
-`PlotPanel::new(series, place)` takes the metrics to draw; `.for_selected_gpu()` makes it read the instance `ui.gpu_selected` instead of `Instance::Whole`, so the four GPU-page plots use the generic panel. `needs_facts` lists the `TypeId`s of the facts a panel reads (GPU inventory, process list), so a panel that depends on one is checked like a metric panel.
+`PlotPanel::new(series, place)` takes the metrics to draw; `.for_selected_gpu()` makes it read `ui.gpu_selected` instead of `Instance::Whole`, so the four GPU-page plots use the generic panel. `needs_facts` lists the `TypeId`s of the facts a panel reads.
 
-**Layout engine** (`ui/layout.rs::plan`, about 80 lines, pure, unit-tested without a terminal):
+**Layout engine** (`ui/layout.rs::plan`, pure):
 1. Take the visible panels of the page in `order`.
-2. Pair consecutive `Half` panels into one row. A `Half` panel left without a partner takes the full row width. In compact mode every panel is `Full`.
+2. Pair consecutive `Half` panels into one row; a `Half` panel without a partner takes the full width. In compact mode every panel is `Full`.
 3. A row's `keep` is the highest `keep` among its panels. While the rows do not fit, drop the row with the lowest `keep` (ties drop the lower row first). It never refuses to draw.
-4. Share leftover rows equally among `Fill` rows; the odd row goes to the top, as in Flare. An odd width gives the extra column to the left, as in Flare.
+4. Share leftover rows equally among `Fill` rows; the odd row goes to the top. An odd width gives the extra column to the left.
 
-Overview panels:
-
-| Panel | Width | Rows | `keep` |
+| Overview panel | Width | Rows | `keep` |
 |---|---|---|---|
 | PREFILL | Half | Fill(7) | 8 |
 | GENERATION | Half | Fill(7) | 9 |
@@ -773,11 +726,11 @@ Overview panels:
 | Ledger 2 (totals, weights) | Full | Fixed(1) | 6 |
 | Ledger 3 and 4 (KV tokens, host cache) | Full | Fixed(2) | 3 |
 
-At 160x48 the rows are 19, 18, 4, 1, 1, 2. At 80x24 (body 21 rows, two GPUs) the two-line cache ledger drops and the plots get 8 and 7 rows; at 80x20 the VERIFY row drops as well; at 64x22 two plots remain with 13 rows each, the band and two ledger lines [V: a `plan()` written from these rules]. Tests: three `Half` panels, and the 80x24, 80x20 and 64x22 outcomes.
+At 160x48 the rows are 19, 18, 4, 1, 1, 2. At 80x24 (body 21 rows, two GPUs) the cache ledger drops and the plots get 8 and 7 rows; at 80x20 the VERIFY row drops too; at 64x22 two plots remain with 13 rows each, plus the band and two ledger lines.
 
-**Compact mode** is `width < 64 || body height < 12`, where the body excludes the header, tab bar and hint bar. 12 is one plot row (7) plus a one-GPU card (4) plus the first ledger line (1). Compact mode prints the current page's visible panels' `summary()` lines in descending `keep` order and ends with a one-line hint that the window is too small for plots. The row-dropping planner covers everything between.
+**Compact mode** is `width < 64 || body height < 12` (the body excludes header, tab bar and hint bar; 12 is one plot row of 7, a one-GPU card of 4 and the first ledger line). It prints the page's visible panels' `summary()` lines in descending `keep` order and ends with a hint that the window is too small for plots.
 
-**Theme** (`ui/theme.rs`).
+**Theme** (`ui/theme.rs`):
 
 ```rust
 pub enum Role { Canvas, Raised, Selected, Track, Muted, Text, Accent, Ok, Notice, Alert, Sleep }
@@ -795,9 +748,7 @@ impl Theme {
 }
 ```
 
-A table test per depth and look pins the cases a single `attrs` field got wrong in the scaffold: under `Flare` at TrueColor and 256, Muted is a plain foreground (no DIM) and Selected is a background; under `Terminal`, Text and every background role are `Color::Reset`, Selected is reverse video and Track is a glyph; at 16 colours Muted is default foreground plus DIM and Selected is reverse video.
-
-**GPU data model** (`gpu/mod.rs`). `nvml.rs` produces plain structs; `publish(&GpuFrame, &mut Batch)` turns them into metrics and facts. A small trait is the only seam between the schedule and the vendor library, so a second vendor means a second backend, not a refactor, and `--demo` runs the production `GpuSource` code:
+**GPU data model** (`gpu/mod.rs`). `nvml.rs` produces plain structs; `publish(&GpuFrame, &mut Batch)` turns them into metrics and facts. `GpuBackend` is the only seam between the schedule and the vendor library, and `--demo` runs the production `GpuSource` over a `DemoBackend`:
 
 ```rust
 pub enum Tier { Fast, Medium, Pcie }
@@ -814,9 +765,9 @@ pub struct GpuFrame { pub gpus: Vec<GpuReading>, pub procs: Option<Vec<GpuProc>>
 // facts: GpuInventory (names, UUIDs, bus ids, max clocks, limits, thresholds, integrated), Vec<GpuProc>, GpuNotice (why absent)
 ```
 
-`GpuSource<B>` owns the cadence (section 3.6) and the PCIe lane is the same type with `Tier::Pcie` and a 2 s period.
+`GpuSource<B>` owns the cadence (section 3.6); the PCIe lane is the same type with `Tier::Pcie` and a 2 s period.
 
-### 4.5 The main loop
+### 4.5 Main loop and output
 
 ```rust
 while !app.quit {
@@ -836,15 +787,15 @@ while !app.quit {
 }
 ```
 
-`Msg` is `Source(SourceEvent) | Key(KeyEvent) | Resize(u16, u16) | Quit`. The runner is generic over `M: From<SourceEvent>` so `model` does not know `Msg`. While paused `update` drops `Source` messages. The UI thread does no I/O. The wall clock for the header comes from a `Clock` parameter of `App`, so tests inject it.
+`Msg` is `Source(SourceEvent) | Key(KeyEvent) | Resize(u16, u16) | Quit`. The runner is generic over `M: From<SourceEvent>`, so `model` does not know `Msg`. While paused, `update` drops `Source` messages. The UI thread does no I/O besides drawing.
 
-**Output.** `FrameWriter` wraps stdout in a `BufWriter` sized at least 64 KiB and resized to width x height x 40 bytes on a resize, emits `CSI ? 2026 h` on the first write after a flush and `CSI ? 2026 l` just before `flush`. A steady frame is one `write(2)` [V: one write at 80x24, 160x48, 240x60 and 300x80]; a first full repaint of a very large terminal (400x100 truecolor is 89 KB) would otherwise split into two writes inside the sync bracket. Terminals without mode 2026 ignore the sequence, and VTE (GNOME Terminal) does not support it [V], so the single write is what prevents tearing there. ratatui emits no mode 2026 itself (ratatui issue 3002). The same sequences are what crossterm's `BeginSynchronizedUpdate` and `EndSynchronizedUpdate` commands emit (`crossterm-0.29.0/src/terminal.rs:437,490`). A forced redraw of unchanged data still writes about 41 bytes. Drawing goes to **stdout**. Nothing prints while the TUI is up: clippy `print_stdout` and `print_stderr` warn everywhere except `once.rs`, `cli.rs`, `snapshot.rs` and the exit path.
+**Output.** `FrameWriter` wraps stdout in a `BufWriter` of at least 64 KiB, resized to width x height x 40 bytes on a resize; it emits `CSI ? 2026 h` on the first write after a flush and `CSI ? 2026 l` just before `flush`, so a steady frame is one `write(2)` inside a synchronized update. Terminals without mode 2026 ignore it, and the single write prevents tearing there. Nothing prints while the TUI is up: clippy `print_stdout` and `print_stderr` warn everywhere except `once.rs`, `cli.rs`, `snapshot.rs` and the exit path.
 
 ### 4.6 Recipes
 
-Each recipe is the whole change. `tests/extension.rs` compiles recipes B and C against the real traits so they stay true.
+Each recipe is the whole change; `tests/extension.rs` compiles recipes B and C against the real traits.
 
-**A. A new plot on a metric Flare already exposes (two edits).**
+**A. A new plot on a metric Flare already exposes.**
 
 ```rust
 // flare/metrics.rs: the const, and one entry in the list FlareSource scans for
@@ -854,9 +805,9 @@ pub const ALL: &[&Metric] = &[ /* … */ &EVICTIONS ];
 Box::new(PlotPanel::new(&[(&EVICTIONS, Hue::Gold)], Place::half(Page::SERVER, 90, 3))),
 ```
 
-The Prometheus name is the const's id, so there is no second table to keep in sorted order. Add `.summed()` to the const if the series carries labels.
+The Prometheus name is the const's id. Add `.summed()` to the const if the series carries labels.
 
-**B. A new source and a panel for it** (a host-memory source; the compiled copy lives in `tests/extension.rs` and `docs/ADDING-A-PANEL.md` and is not shipped).
+**B. A new source and a panel for it** (host memory).
 
 ```rust
 pub const MEM_TOTAL: Metric = Metric::gauge("host_mem_total", "HOST MEM", Unit::Bytes);
@@ -904,93 +855,81 @@ impl Panel for KvBar {
 // flare/mod.rs: add Box::new(KvBar) to panels
 ```
 
-**D. A new derived figure**: one `Derived { out: &HIT_RATE, needs: &[&HITS, &LOOKUPS], calc: |w| w.ratio(&HITS, &LOOKUPS) }` entry in the feature; a `PlotPanel` can then plot it.
+**D. A derived figure**: `Derived { out: &HIT_RATE, needs: &[&HITS, &LOOKUPS], calc: |w| w.ratio(&HITS, &LOOKUPS) }` in the feature; a `PlotPanel` can plot it.
 
-**E. A new page**: a `Page` const (`pub const CACHE: Page = Page { id: "cache", title: "Cache", order: 3 };`) and panels with `Place { page: Page::CACHE, .. }`. The tab appears, in `order`, when one of its panels is visible.
+**E. A page**: `pub const CACHE: Page = Page { id: "cache", title: "Cache", order: 3 };` and panels placed on it. The tab appears, in `order`, when one of its panels is visible.
 
-**F. A new alarm**: one `Alarm { name, level, over, raise_after, hold, test }` entry in the feature; panels read `store.active(name, &instance)`.
+**F. An alarm**: `Alarm { name, level, over, raise_after, hold, test }` in the feature; panels read `store.active(name, &instance)`.
 
-**G. A new look**: a `Palette` constant of about 20 lines.
+**G. A look**: a `Palette` constant.
 
-Registration is an explicit `Vec<Feature>` in `main`. Dynamic plug-ins (inventory, linkme, dylibs, WASM) are not used: with `inventory` and `linkme` a plug-in crate that the binary never references silently registers nothing [R], and WASM runtimes add 11 to 24 MB [R]. A post-v1 `ExecSource` that reads JSON lines from a child process would implement the same `Source` trait.
+Registration is an explicit `Vec<Feature>` in `main`. No dynamic plug-ins (inventory, linkme, dylibs, WASM): a plug-in crate the binary never references would silently register nothing. A later `ExecSource` reading JSON lines from a child process would implement the same `Source` trait.
 
 ### 4.7 Failure handling
 
 | Situation | Behaviour |
 |---|---|
 | Flare unreachable or slow | `Err(Unreachable)`; badge and message per section 2.11; GPU panels live; retry each interval; `slow` chip when latency exceeds the interval |
-| Wrong server (404, HTML, no known metric) | `Err(Malformed)` with "does not look like a Flare server" |
+| Wrong server (404, HTML, no known metric) | `Err(Malformed)`: "does not look like a Flare server" |
 | Flare restart | Baselines restart, gap in plots, `↻ restarted`; history kept |
-| Malformed metric lines | Skipped and counted; never a crash |
+| Malformed metric lines | Skipped and counted |
 | NVML missing or init fails | `GpuNotice` fact; one muted line; Flare panels live; retry per section 3.6 |
-| NVML call hangs | The GPU thread stalls, its data ages and goes stale; exit is never blocked (threads are not joined) |
-| Source panics | `catch_unwind` in the runner turns it into `Unreachable("<name> crashed: <message>")` and polling continues (a transient `expect()` in a wrapper should not end GPU monitoring); a third crash within a minute becomes `Unavailable` and the source stops; the hint bar says so; other sources continue |
-| Panel panics | A bug: render tests at 160x48, 80x24, 64x22, 40x12, 10x3, 1x1 and 0x0 are meant to prevent it. Panels are pure functions of the `Store` and are not wrapped in `catch_unwind`: a panel panic takes the UI-thread path below, which is an honest failure, whereas wrapping would hide bugs and complicate the hook. |
-| UI-thread panic | The hook restores the terminal first, then runs the default hook, which prints the message; exit code 101 [V]. |
-| Panic on any other thread | The hook stores the message in a `static Mutex<Option<String>>` (hint bar and diagnostics) and does not call the default hook: otherwise "thread … panicked at …" is written onto the live alternate screen [V]. `ratatui::init()`'s global hook would also restore on a source-thread panic, so it is not used. |
-| `q`, `Ctrl-C` (a key in raw mode) | Loop ends, `Screen::drop` restores |
+| NVML call hangs | That thread stalls and its data goes stale; exit is never blocked |
+| Source panics | `catch_unwind` in the runner turns it into `Unreachable("<name> crashed: <message>")` and polling continues; a third crash within a minute becomes `Unavailable` and the source stops; other sources continue |
+| Panel panics | Not caught: panels are pure functions of the `Store`, covered by render tests at many sizes; a panic takes the UI-thread path |
+| UI-thread panic | The hook restores the terminal, then runs the default hook (message printed); exit code 101 |
+| Panic on another thread | The hook stores the message in a `static Mutex<Option<String>>` for the hint bar and diagnostics and does not run the default hook, which would write onto the alternate screen. `ratatui::init()` is not used. |
+| `q`, `Ctrl-C` | Loop ends; `Screen::drop` restores |
 | SIGTERM, SIGHUP, SIGINT | Signal thread sends `Quit`; same path; exit 0 |
-| SIGKILL, hard crash | Cannot restore; documented (`reset`). No mouse mode or keyboard-enhancement mode is ever enabled, which limits the damage. |
-| Terminal too small | Rows drop, then compact list; 1x1 and 0x0 are tested |
+| SIGKILL | Cannot restore (`reset`). No mouse or keyboard-enhancement mode is ever enabled. |
+| Terminal too small | Rows drop, then the compact list |
 | stdin or stdout not a TTY, `TERM=dumb` | Print the `--once` report; no terminal state touched |
 
-**Restore order** (pinned by a pty run [V]): sync mode off `ESC[?2026l`, leave alternate screen, show cursor, SGR reset `ESC[0m`, then disable raw mode. `restore(out)` runs from `Drop`, the panic hook and the normal exit, guarded by an `AtomicBool` so it runs once: otherwise a UI panic repeats `ESC[?1049l` after the panic text, which some terminals treat as a cursor restore. The `Terminal` is held in `ManuallyDrop` so ratatui's own drop does not write a show-cursor after the alternate screen is left [V].
+**Restore order**: sync mode off `ESC[?2026l`, leave the alternate screen, show cursor, SGR reset `ESC[0m`, disable raw mode. `restore(out)` runs from `Drop`, the panic hook and normal exit, guarded by an `AtomicBool` so it runs once. The `Terminal` is held in `ManuallyDrop` so ratatui's drop does not write a show-cursor after the alternate screen is left.
 
-There is no watchdog thread. If the UI thread blocks in `write(2)` on a stalled terminal, a second write to `/dev/tty` blocks on the same queue, so a watchdog would only mask UI bugs. If hangs from non-I/O causes appear, add one later.
-
-`panic = "unwind"` (the default): `nvml-wrapper`'s raw helpers can `expect()` on a missing symbol [R], and the runner's `catch_unwind` is what keeps the monitor alive.
+No watchdog thread. `panic = "unwind"`, so the runner's `catch_unwind` keeps the monitor alive when a library call panics.
 
 ---
 
-## 5. Performance budget and how it is met
+## 5. Performance budget
 
-**Target.** Under 0.5% of one core at the default 1 s interval with one GPU; about 1.5% with 8 GPUs. 160x48 truecolor.
+Target: under 0.5% of one core at the default 1 s interval with one GPU, about 1.5% with 8 GPUs, at 160x48 truecolor.
 
-| Item | Cost per second | Evidence |
-|---|---|---|
-| Flare scrape, client side | about 0.2 ms CPU | server side 0.76 ms on loopback [R] |
-| Parse a 50 KB scrape | 50 µs; the hash-map lookup adds an estimated 25 µs | [V] scaffold, 49,979-byte capture, 26-row table; lookup cost [U] |
-| Ingest (series push, derived) | under 5 µs for about 60 metrics | [V] 163 ns for 4 metrics plus 3 derived |
-| Draw 160x48 into a `Buffer` | 73 µs in the scaffold (no GPU card); 138 µs in the prototype with it | [V] release builds. 80x24: 38 to 80 µs |
-| Diff and write one frame | 0.25 to 0.5 ms with draw; about 5 KB steady at 160x48 truecolor | [R] bench; one `write(2)` |
-| NVML fast + medium tiers | about 0.75 ms per GPU planned (0.16 ms measured for the fast tier alone) | [R] 16 calls on one RTX PRO 2000; [V] 13 calls plus UUID lookup 159 µs in release |
-| PCIe lane | about 0.85 ms per GPU per second at the 2 s floor | [R] 1.7 ms CPU, 42 ms wall per GPU per call |
-| Idle UI loop | about 0% | [R] 160x48 pty at 1 Hz: below the 10 ms tick resolution |
+| Item | Cost per second |
+|---|---|
+| Flare scrape, client side | about 0.2 ms CPU |
+| Parse a 50 KB scrape | about 75 µs including lookups |
+| Ingest (series push, derived) | under 5 µs for about 60 metrics |
+| Draw 160x48 into a `Buffer` | about 140 µs |
+| Diff and write one frame | 0.25 to 0.5 ms; about 5 KB steady |
+| NVML fast and medium tiers | at most 0.75 ms per GPU |
+| PCIe lane | about 0.85 ms per GPU |
+| Idle UI loop | about 0 |
 
-One GPU is about 0.2 + 0.5 + 0.1 + 1.6 = 2.4 ms per second, or 0.24%. Eight GPUs is about 0.8 + 8 x 1.6 = 13.6 ms per second, 1.4%, with GPUs polled one after another and no tiering tricks. `tests/cpu.sh` measures it: it runs `--demo` in a pty for 30 s and reads `utime + stime` from `/proc/<pid>/stat`; advisory in CI, required in the pull-request checklist. The measured NVML cost is lower than planned, so these numbers are an upper bound.
+One GPU: about 2.4 ms per second (0.24%). Eight GPUs: about 13.6 ms per second (1.4%), polled one after another. `tests/cpu.sh` runs `--demo` in a pty for 30 s and reads `utime + stime` from `/proc/<pid>/stat`.
 
 | Other budget | Value |
 |---|---|
-| Frame bytes, steady 160x48 | under 8 KB (5 KB measured [R]); 1.1 KB at 80x24 |
-| Syscalls per frame | one `write(2)` per steady frame; a first repaint over 64 KiB grows the buffer (section 4.5) |
-| Key to frame | at most 50 ms (33 ms minimum frame gap plus a 0.3 ms draw) |
-| First frame | at most 50 ms; NVML init (11.9 ms measured, about 25 ms for the static tier) runs on its own thread |
-| RSS | about 5 MB without NVML; loaded NVML adds 33 MB, one thread and 11 fds [V]. That is the library's cost. |
-| History | 120 s by age; under 300 KB at 1 Hz, about 2 MB at the 0.2 s interval floor |
-| Binary | 1.95 MB stripped with NVML and clap, 1.73 MB without NVML [V]; `jiff` adds about 0.3 MB [V, probe]. Clean release build 18.8 s [V] |
-| Load on Flare | one GET per interval of 50 to 120 KB on one connection |
+| Frame bytes, steady 160x48 | under 8 KB; about 1.1 KB at 80x24 |
+| Syscalls per frame | one `write(2)` per steady frame |
+| Key to frame | at most 50 ms (33 ms minimum frame gap plus the draw) |
+| First frame | at most 50 ms; NVML init runs on its own thread |
+| RSS | about 5 MB without NVML; the loaded NVML library adds about 33 MB, one thread and 11 fds |
+| History | 120 s by age; under 300 KB at 1 Hz, about 2 MB at 0.2 s |
+| Binary | about 2 MB stripped with NVML |
+| Load on Flare | one GET per interval, 50 to 120 KB, one connection |
 
-How it is met.
-- **Blocking loop.** The UI blocks in `recv_timeout`; it never polls or spins. Flare's own loop wakes 20 times a second and redraws twice a second (`dashboard.rs:136-187`).
-- **Dirty flag.** Redraw only after data, a key or a resize, with a 33 ms floor; the 1 s tick only advances the clock and staleness.
-- **One write per frame**, bracketed by DEC 2026, from a pre-sized buffer; ratatui's cell diff sends only changed cells.
-- **Allocation.** Series are preallocated; the parser allocates only its result; the body buffer is reused. Panels allocate small `String`s and `Span`s per frame (tens of allocations, well under a millisecond), which is not optimised in v1.
-- **Own plot widget.** Avoids ratatui `Chart`'s four rows of chrome per panel; costs about 8 µs against `Chart`'s 17 µs [R].
-- **No I/O on the UI thread.** HTTP and NVML each have their own thread, so a stuck call costs wall time on that thread only.
-- **Capability caching:** unsupported NVML fields are never retried.
-- **Styles resolved once** into tables: no colour maths per frame.
+How it is met: the UI blocks in `recv_timeout` and never spins; it redraws only after data, a key or a resize (33 ms floor; the 1 s tick advances only the clock and staleness); one write per frame from a pre-sized buffer, with ratatui's cell diff; preallocated series and a parser that allocates only its result; an own plot widget without `Chart`'s chrome; no I/O on the UI thread; unsupported NVML fields never retried; styles resolved once.
 
 ---
 
 ## 6. Dependencies
 
-Versions confirmed with `cargo info` on 2026-12-16 [V].
-
 ```toml
 [package]
 name = "flare-top"
 edition = "2024"
-rust-version = "1.88"            # ratatui 0.30.2's MSRV; `cargo check` and `test` pass on 1.88.0 in the scaffold [V]; CI has a 1.88 job
+rust-version = "1.88"            # ratatui 0.30's MSRV
 
 [dependencies]
 ratatui      = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
@@ -1025,38 +964,28 @@ todo = "warn"
 unwrap_used = "warn"
 ```
 
-`clippy.toml` sits beside it: `allow-unwrap-in-tests = true` (CI runs `--all-targets`, which lints test code and would fail on `.unwrap()` there [V]) and `disallowed-methods`, one entry per exact path. Wildcards such as `Device::set_*` are not supported and only warn "does not refer to a reachable function" [V]. The list covers the `Device` `&mut self` setters (26 of them) and `ureq::Agent::{post,put,delete,patch,run}` plus `ureq::{post,put,delete,patch}`. Each dependency enters `Cargo.toml` with the milestone that first uses it, and its `disallowed-methods` entries with it (`ureq` in M1, `nvml-wrapper` in M3), because a path into a crate outside the dependency graph only warns.
+`clippy.toml`: `allow-unwrap-in-tests = true`, and `disallowed-methods` with one exact path per entry (wildcards are not supported): the 26 `Device` `&mut self` setters, `ureq::Agent::{post,put,delete,patch,run}` and `ureq::{post,put,delete,patch}`. Entries are added with the crate they name, since a path outside the dependency graph only warns.
 
-| Crate | Version | Features | Why |
+| Crate | Version | Features | Role |
 |---|---|---|---|
-| ratatui | 0.30.2 (2026-06-19, MSRV 1.88) | `crossterm`, `layout-cache`, `underline-color`; defaults off | The only live Rust TUI framework; Flare uses it. Trimming drops the `macros` crate and the calendar `time` dependency (63 packages against 70 [V]). Use `ratatui::crossterm`; no direct `crossterm` dependency, so versions cannot split. Pin `0.30`: 0.31 will break APIs, so keep ratatui calls in `ui/`, `app/` and the `*/panels.rs` files. |
-| ureq | 3.6.0 | none | Blocking plain-HTTP client, 10 packages, +0.5 MB [V]. Its defaults (rustls, aws-lc, gzip) cost +3.9 MB, 26 packages and +32 s, and Flare serves plain HTTP. |
-| nvml-wrapper | 0.13.0 (2026-08-31, MIT OR Apache-2.0) | defaults | Loads `libnvidia-ml.so.1` at run time; hides all `unsafe`. Confined to `gpu/nvml.rs`. About +0.2 MB [V]. |
-| clap | 4.6.x | minimal list above | Help quality, did-you-mean. About +0.5 MB. Its `env` feature is left out: `cli.rs` resolves `FLARE_TOP_*` through a lookup function, so tests pass their own environment (setting process variables is `unsafe` in edition 2024, and a developer's own `FLARE_TOP_URL` would leak into clap-read tests); the help text names each variable. |
-| serde_json | 1.x | none | `/v1/models` only; read through `Value`, no serde derive. |
-| signal-hook | 0.3.x | `iterator` | One signal thread. 0.3.18 is the copy crossterm 0.29 already pulls in; 0.4.6 would add a second one [V]. Switch when crossterm does. |
-| jiff | 1.1.1 (Unlicense OR MIT) | `std`, `tz-system`, `tzdb-zoneinfo` | The header's local `HH:MM`. Two packages; `ZonedDateTime::now()` matched `date` under `TZ=Asia/Tokyo` [V]. Chosen over chrono (unmaintained, RUSTSEC-2026-0543, whose advisory recommends jiff). In a container without `/etc/localtime` it should read UTC [U]. |
+| ratatui | 0.30 (MSRV 1.88) | `crossterm`, `layout-cache`, `underline-color`; defaults off | Terminal UI. Use `ratatui::crossterm`, no direct `crossterm` dependency. ratatui calls stay in `ui/`, `app/` and the `*/panels.rs` files. |
+| ureq | 3.6 | none | Blocking plain-HTTP client (no TLS, no compression). |
+| nvml-wrapper | 0.13 | defaults | Loads `libnvidia-ml.so.1` at run time; confined to `gpu/nvml.rs`. |
+| clap | 4.6 | as listed | Command line. No `env` feature: `cli.rs` resolves `FLARE_TOP_*` through a lookup function so tests pass their own environment. |
+| serde_json | 1 | none | `/v1/models`, read through `Value`. |
+| signal-hook | 0.3 | `iterator` | One signal thread; the version crossterm 0.29 already uses. |
+| jiff | 1.1 | `std`, `tz-system`, `tzdb-zoneinfo` | The header's local `HH:MM`. |
 | insta | 1.49 | | Text snapshots of rendered frames (dev only). |
 
-The whole tree is 89 external packages; 64 lines are compiled into the binary once proc-macro crates are excluded [V]. `cargo tree -d` shows six harmless duplicates (darling 0.20 and 0.24, syn 2 and 3 at compile time; thiserror 1 and 2 linked) [V].
+Not used: tokio or any async runtime; thiserror, anyhow, log, tracing (nothing may write while the TUI is up); chrono (unmaintained); `prometheus-parse` and `openmetrics-parser`; toml; proptest; colour-detection crates; ratatui's `Chart`, `Gauge`, `Sparkline` and `init()`; DCGM and `nvidia-smi`; dynamic plug-in systems.
 
-Deliberately left out.
-- **Async:** tokio, reqwest, futures (+1 MB, +77 packages, +5 s build against ureq [R]; NVML and ureq block anyway).
-- **Error and logging crates:** thiserror, anyhow, log, tracing. A three-variant error with hand-written `Display` is 12 lines; nothing may write while the TUI is up, so there is no logging in v1.
-- **Time:** chrono (unmaintained, RUSTSEC-2026-0543); jiff does the one job needed.
-- **Parsing:** `prometheus-parse` (silently drops bad lines, 7x slower [R]), `openmetrics-parser` (LGPL-3.0).
-- **Config and tests:** toml (no config file in v1), proptest (a deterministic truncation and mutation test replaces it), unicode-width as a direct dependency.
-- **Colour and terminal extras:** terminal-colorsaurus, termprofile, supports-color, `ansi_colours` (LGPL), termwiz, termina, color-eyre, tachyonfx, `ratatui::init()`, `Chart`, `Gauge`, `Sparkline`.
-- **GPU alternatives:** `flare_helios` (every Flare crate is `publish = false`, the `view` module needs about 291 packages [U] plus protoc, cmake and C++, and linking it would reuse Flare's code, which the owner excluded), DCGM (needs a daemon), `nvidia-smi` (about 30 ms CPU per call, 3% of a core at 1 Hz), `nvml-wrapper-sys` directly, GPM and NVML PCIe fields 197/198 (32-bit, wrap).
-- **Dynamic plug-in systems** (see 4.6).
-
-Release binaries target `*-unknown-linux-gnu` with a low glibc floor; a static musl binary cannot `dlopen` `libnvidia-ml.so.1`.
+Release binaries target `*-unknown-linux-gnu`: a static musl binary cannot `dlopen` `libnvidia-ml.so.1`.
 
 ---
 
-## 7. Command line, configuration and `--once` output
+## 7. Command line
 
-### 7.1 Command line
+### 7.1 Flags and environment
 
 ```
 flare-top [--url URL] [--interval SECONDS] [--gpu INDEX|UUID|BUSID]... [--no-gpu]
@@ -1064,32 +993,28 @@ flare-top [--url URL] [--interval SECONDS] [--gpu INDEX|UUID|BUSID]... [--no-gpu
           [--once [--verbose]] [--demo[=GPUS]] [--snapshot WxH [--out FILE]]
 ```
 
-The flags are modelled on `flare parallax` (`--url`, an interval, a plain-text mode); the code and tests are flare-top's own. `--ascii` and `--plot` arrive in M7; `flare-light` joins `--theme` after v1.
-
 | Flag | Meaning |
 |---|---|
-| `--url` | Flare base URL. Default `http://127.0.0.1:8000`; `host:port`, a bracketed IPv6 host, a path prefix, trailing `/` and `/v1` are accepted; a missing port means 80, as in any `http://` URL; `https://` is refused with a port-forward hint; a user and password are dropped, so they are never displayed or sent. |
-| `--interval` | Seconds between samples, decimals allowed. Default 1.0. Below 0.2 or above 3600 is a usage error (exit 2) that names the limit. Values under 0.5 load a server that has two HTTP workers; `--help` says so. |
-| `--gpu` | Repeatable. Limits GPU panels to these GPUs. Digits only are an NVML index; `[domain:]bus:device.function` in hex is a PCI bus id (shown as `nvidia-smi` does, `00000000:65:00.0`); other letters, digits and `-` are a UUID prefix. Default all. An unmatched selector shows a muted line listing the available GPUs. Conflicts with `--no-gpu`. |
-| `--no-gpu` | Skip NVML and the GPU page; it is not listed. |
-| `--color` | Section 2.8; `FLARE_TOP_COLOR` sets the same. `16` uses the terminal theme's own 16 ANSI colours, `never` is Mono. |
-| `--theme` | Section 2.8; `FLARE_TOP_THEME` sets the same. `terminal` (default): the terminal's own background and foreground, Flare's colours for series, states and chips. `flare`: Flare's navy canvas painted on every cell (TrueColor and 256 colours; at 16 colours and in Mono it acts as `terminal`). |
-| `--once` | Poll every source twice, one interval apart, print one plain-text report of every figure, exit. No terminal UI. Exit 1 if no essential source (Flare, GPU) produced a sample; with `--no-gpu`, if Flare failed. `--verbose` appends the diagnostics block. |
-| `--demo[=GPUS]` | Synthetic Flare and GPUs (default 2, at most 64; the count needs `=`; with 2 or more, the last one is throttling), deterministic; works with the TUI, `--once` and `--snapshot`. No Flare, GPU or NVML needed. `--demo=12` previews the many-GPU layouts. |
-| `--snapshot WxH` | Render one frame of live data (or `--demo`) at that size and exit; each side 1 to 1000, conflicts with `--once`. Plain text on stdout, or with `--out FILE` a file whose extension picks the format: `.txt`, `.ans` (ANSI colour) or `.svg` (a small built-in writer over the ratatui `Buffer`; needs no tool outside Rust). This produces the README images and the golden files. |
+| `--url` | Flare base URL. Default `http://127.0.0.1:8000`. Accepts `host:port`, a bracketed IPv6 host, a path prefix, a trailing `/` and `/v1`; a missing port means 80. `https://` is refused with a port-forward hint. A user and password are dropped, never displayed or sent. |
+| `--interval` | Seconds between samples, decimals allowed. Default 1.0; 0.2 to 3600, otherwise a usage error naming the limit. `--help` notes that values under 0.5 load Flare's two HTTP workers. |
+| `--gpu` | Repeatable; limits GPU panels to these GPUs. Digits only are an NVML index; `[domain:]bus:device.function` in hex is a PCI bus id (shown as `00000000:65:00.0`); other letters, digits and `-` are a UUID prefix. Default all. An unmatched selector shows a muted line listing the available GPUs. Conflicts with `--no-gpu`. |
+| `--no-gpu` | Skip NVML; the GPU page is not listed. |
+| `--color` | Section 2.8. `16` uses the theme's own 16 ANSI colours; `never` is Mono. |
+| `--theme` | Section 2.8. `terminal` (default) or `flare`. |
+| `--once` | Poll every source twice, one interval apart, print one plain-text report of every figure, exit. Exit 1 if no essential source (Flare, GPU) produced a sample; with `--no-gpu`, if Flare failed. `--verbose` appends the diagnostics block. |
+| `--demo[=GPUS]` | Synthetic Flare and GPUs (default 2, at most 64; the count needs `=`; with 2 or more the last one throttles), deterministic; works with the TUI, `--once` and `--snapshot`. |
+| `--snapshot WxH` | Render one frame (live or `--demo`) at that size and exit; each side 1 to 1000; conflicts with `--once`. Plain text on stdout, or `--out FILE` whose extension picks `.txt`, `.ans` (ANSI colour) or `.svg` (a small writer over the ratatui `Buffer`). |
 | `--version`, `--help` | |
 
-Environment: `FLARE_TOP_URL` (the flag overrides it), `FLARE_TOP_API_KEY` (never accepted on the command line), `FLARE_TOP_COLOR`, `FLARE_TOP_THEME`, `NO_COLOR`, `COLORTERM`, `TERM`. Precedence is flags, then environment, then defaults. An empty variable counts as unset; an invalid or non-UTF-8 value of a `FLARE_TOP_*` variable is a usage error (exit 2) naming the variable, unless the matching flag is given. The TUI needs stdin and stdout to be TTYs; otherwise flare-top prints the `--once` report. The hidden crash switch for the terminal-restore test is an environment variable read only in debug builds, not a flag.
+Environment: `FLARE_TOP_URL`, `FLARE_TOP_COLOR`, `FLARE_TOP_THEME` (each overridden by its flag), `FLARE_TOP_API_KEY` (never a flag), `NO_COLOR`, `COLORTERM`, `TERM`. Precedence: flag, environment, default. An empty variable counts as unset; an invalid or non-UTF-8 `FLARE_TOP_*` value is a usage error naming the variable, unless the flag is given. The TUI needs stdin and stdout to be TTYs; otherwise the `--once` report is printed. The crash switch for the terminal-restore test is an environment variable read only in debug builds.
 
-Exit codes: 0 normal; 1 `--once` read nothing essential, or a runtime error; 2 usage error (clap); 101 panic on the UI thread.
+Exit codes: 0 normal; 1 `--once` read nothing essential, or a runtime error; 2 usage error; 101 panic on the UI thread.
 
-### 7.2 Configuration
+No config file in v1. A later TOML file at `$XDG_CONFIG_HOME/flare-top/config.toml` could hold a panel enable and order list, `[[plot]]` entries for unmapped metrics, and a look override.
 
-There is no config file in v1. After the plug-in API has survived a few real plug-ins, a TOML file at `$XDG_CONFIG_HOME/flare-top/config.toml` can add three things: a panel enable and order list, `[[plot]]` entries for unmapped Prometheus metrics, and a look override. A layout DSL is not planned: layout needs priorities and degradation, and the Rust `plan()` is shorter and clearer.
+### 7.2 `--once` output
 
-### 7.3 `--once` output
-
-The report is the compact rendering of the same panels: each panel's `summary()` lines under its page heading, one line per figure, so it is complete (a test checks that every metric some registered panel `needs()` appears by label in the `--once --demo` output). No colour, no escape codes, UTF-8, `—` for unknown, `≈` marks an estimate and is spelled `(estimate)`. It is printed automatically when stdin or stdout is not a TTY. Rates need two samples, hence the one-interval wait. The sample is abridged: the Server section lists every figure of every visible panel.
+The compact rendering of the same panels: each panel's `summary()` lines under its page heading, one line per figure. No colour or escapes, UTF-8, `—` for unknown, `≈` spelled `(estimate)`. A source that cannot be read is one line with the reason (`GPU unavailable: libnvidia-ml.so.1 not found …`). Abridged sample:
 
 ```
 flare-top  READY  up 2:27:00  deepseek-ai/DeepSeek-V4.1-Flash  127.0.0.1:8000
@@ -1124,185 +1049,91 @@ SERVER
   Flare process  cpu 4%  rss 5.1 GiB  open files 97
 ```
 
-If a source cannot be read its section is replaced by one line with the reason (`GPU unavailable: libnvidia-ml.so.1 not found …`).
-
 ---
 
 ## 8. Testing and CI
 
-### 8.1 Tests (all pass without a GPU or a Flare server)
+### 8.1 Tests
 
-| Layer | What | File |
+All pass without a GPU or a Flare server.
+
+| Layer | What | Where |
 |---|---|---|
-| Parser | comments, `HELP`/`TYPE`, escaped labels, `}` inside quotes, `NaN`/`+Inf`, timestamps, histograms, untyped families, non-contiguous groups, empty input, no trailing newline, 200 `{batch,width}` series summed without a cap. Deterministic truncation of the fixture at every byte offset plus seeded byte mutations: no panic, and `matched + unknown + malformed == non-comment lines` | `flare/prom.rs` unit tests |
-| Metric list | metric ids unique; every const in `flare::metrics::ALL` appears in the fixture | unit + `tests/fixtures/metrics.txt` (hand-written, covers every const; never pasted from a real server) |
-| Series and rates | window and slack, jitter, restart (boot id with 5 s tolerance and a plus or minus 2 s jitter case, uptime, raw counter regression, a sum that loses a label), gap rule, 120 s age bound, NaN gaps, never negative, `f64` exactness note | `model/` unit tests, time injected via `Instant` offsets |
-| Alarms | raise after N samples, hold before clear, per-instance state, latched `last_error` never clears without a boot-id change | `model/alarm.rs` |
-| Derived | acceptance, depth, weights with zero denominators and zero `decode_weight_bytes`; VERIFY reads 0 when only `flare_speculative_draft_tokens` is present; engine busy and step time; histogram quantile (interpolation inside a bucket, the first bucket, the `+Inf` bucket, an empty window, a bucket regression after a restart, a non-monotonic vector rejected) | unit |
-| Theme | `detect_depth` table: truecolor, 256, 16, `NO_COLOR` empty and set, `TERM=dumb`, overrides; `--theme` and `FLARE_TOP_THEME` precedence; resolved `Style` per role, depth and look (`Flare`: Muted without DIM at TrueColor, Selected a background; `Terminal`: no background except badges, Text `Reset`; `Flare` at 16 colours resolves as `Terminal`) | unit |
+| Parser | comments, `HELP`/`TYPE`, escaped labels, `}` inside quotes, `NaN`/`+Inf`, timestamps, histograms, untyped families, non-contiguous groups, empty input, no trailing newline, 200 `{batch,width}` series summed; truncation at every byte offset and seeded byte mutations: no panic, `matched + unknown + malformed == non-comment lines` | `flare/prom.rs` |
+| Metric list | ids unique; every const in `flare::metrics::ALL` appears in the fixture | `tests/fixtures/metrics.txt` (hand-written) |
+| Series and rates | window and slack, jitter, restart (boot id with 5 s tolerance and ±2 s jitter, uptime, counter regression, a sum that loses a label), gap rule, 120 s bound, NaN gaps, never negative | `model/` |
+| Alarms | raise after N samples, hold before clear, per-instance state, latched `last_error` clears only on a boot-id change | `model/alarm.rs` |
+| Derived | zero denominators, zero `decode_weight_bytes`, VERIFY from `flare_speculative_draft_tokens` alone, engine busy, step time, histogram quantile (inside a bucket, first bucket, `+Inf` bucket, empty window, regression, non-monotonic vector) | unit |
+| Theme | `detect_depth` table; `--theme` and `FLARE_TOP_THEME` precedence; resolved `Style` per role, depth and look | unit |
 | Throttle | bit decode and severity | unit |
-| Formatting | number, unit, duration tables, with a case on each side of every rounding boundary | `model/fmt.rs` |
+| Formatting | number, unit and duration tables with a case on each side of every rounding boundary | `model/fmt.rs` |
 | Plot | `plot_points`: bucket maximum, gap breaking, sparse samples, pause | `ui/widgets/plot.rs` |
-| Layout | `plan()` drop order, pairing, a lone `Half` panel, odd-row and odd-column rule, compact switch, the 80x24, 80x20 and 64x22 outcomes | unit, pure |
-| Render | `Buffer` at 160x48, 120x35, 80x24, 80x20, 64x22, 63x21, 64x12, 40x12, 10x3, 1x1, 0x0 with 0, 1 and 8 GPUs: no panic, no `NaN` or `inf`, key labels present, 80x24 shows plots, 63x21 and 40x12 are compact, panels hide when metrics are absent, a demo frame where GPU 1 throttles shows its status field and a tab marker, every cell has the canvas background under `--theme flare`, and in the default look only chips and badges have a background. Flare's own test sizes are 120x35, 80x24, 80x20, 40x12, 1x1, 0x0 (`dashboard.rs:1043-1098`); the rest are flare-top's | `tests/render.rs` |
-| App | one `Terminal<TestBackend>` test drives the real `App` (keys, pause, page change, resize) at 160x48 and 80x24 | `tests/render.rs` |
-| Snapshots | `insta` text snapshots of `--demo` at 160x48 and 80x24, one SVG golden, plus explicit fg/bg assertions on chosen cells (`insta` text drops colour) | `tests/render.rs`, `tests/snapshots/` |
-| Frame bytes | one `write(2)` per steady frame bracketed by `2026h`/`2026l`; under 8 KB per steady 160x48 frame; first frames at 160x48 and a 300x80 resize; under Mono and `NO_COLOR` no `ESC[;m` and reverse and bold survive (each `NO_COLOR` case in a child process, because crossterm memoizes the variable) | `tests/render.rs` |
-| Contract | every registered panel's `needs()` and `needs_facts()` are produced by some registered source or derived metric | `tests/contract.rs` |
-| Layering | `src/model` mentions none of `ratatui`, `crossterm`, `ureq`, `nvml_wrapper`; `src/ui` none of `ureq`, `nvml_wrapper`, `crate::flare`, `crate::gpu`; comments are ignored and a directory that does not exist yet passes; `src/flare` not `nvml_wrapper`; only `src/gpu/nvml.rs` imports it; only `app/draw.rs` imports `flare::status`; `gpu/nvml.rs` has no `.set_`, `.reset_`, `.clear_` call and no `mut Device` | `tests/layering.rs` |
+| Layout | `plan()` drop order, pairing, a lone `Half` panel, odd-row and odd-column rules, compact switch, the 80x24, 80x20 and 64x22 outcomes | unit |
+| Render | `Buffer` at 160x48, 120x35, 80x24, 80x20, 64x22, 63x21, 64x12, 40x12, 10x3, 1x1, 0x0 with 0, 1 and 8 GPUs: no panic, no `NaN` or `inf`, key labels present, panels hide when metrics are absent, a throttling GPU shows its status field and tab marker, backgrounds per look | `tests/render.rs` |
+| App | a `Terminal<TestBackend>` drives the real `App` (keys, pause, page change, resize) | `tests/render.rs` |
+| Snapshots | `insta` text snapshots of `--demo` at 160x48 and 80x24, one SVG golden, fg/bg assertions on chosen cells | `tests/snapshots/` |
+| Frame bytes | one `write(2)` per steady frame inside `2026h`/`2026l`; under 8 KB at 160x48; under Mono and `NO_COLOR` no `ESC[;m` (child process per case) | `tests/render.rs` |
+| Contract | every registered panel's `needs()` and `needs_facts()` are produced by a registered source or derived metric | `tests/contract.rs` |
+| Layering | the rules of section 1.2 by reading the source, comments ignored | `tests/layering.rs` |
 | Extension | recipes B and C compile and run against the real traits | `tests/extension.rs` |
-| Command line | precedence (flag, environment, default; empty and non-UTF-8 variables), parsed with an injected environment; URL normalisation (`host:port`, IPv6, prefix, trailing slash, `/v1`, `https` refused, user and password dropped); `--interval`, `--demo` and `--snapshot` bounds; `--gpu` selector classification; `--gpu` selector matching and the unmatched message; exit codes with a stopped stub listener, with `--no-gpu`, and for usage errors | `tests/cli.rs` |
+| Command line | precedence with an injected environment (empty and non-UTF-8 values), URL normalisation, value bounds, `--gpu` classification, exit codes by running the binary | `tests/cli.rs` |
 | `--once` | exit 1 when no essential source answered; the report contains every `needs()` label | `tests/cli.rs` |
-| Source seam | `FlareSource` takes a `Fetch` closure; fixtures and `--demo` feed it. NVML logic is tested through the pure decoders and `GpuFrame` generator only. Fault cases: a `TcpListener` fake that refuses, black-holes, truncates or answers 404 | `flare/` tests |
-| NVML | Real calls need hardware: a manual checklist in the milestone commit message plus `--demo` | manual |
-| Terminal restore | A shell script using util-linux `script`: run the debug binary with `--demo`, send SIGTERM and assert the output ends `ESC[?1049l` plus show-cursor, once; panic on the UI thread; panic in a source thread (no panic text between `?1049h` and `?1049l`). The crash switch is an environment variable read only under `cfg(debug_assertions)`. | `tests/pty.sh` |
-| CPU | `--demo` in a pty for 30 s, CPU from `/proc/<pid>/stat`; no Python | `tests/cpu.sh` (advisory in CI) |
+| Source seam | `FlareSource` takes a `Fetch` closure; a `TcpListener` fake refuses, black-holes, truncates or answers 404. NVML logic through the pure decoders and the `GpuFrame` generator. | `flare/` |
+| Terminal restore | util-linux `script`: SIGTERM, a UI-thread panic and a source-thread panic each leave the output ending in `ESC[?1049l` plus show-cursor, once | `tests/pty.sh` |
+| CPU | `--demo` in a pty for 30 s | `tests/cpu.sh` |
+
+Real NVML calls need hardware: a discrete GPU, a multi-GPU box, NVML absent, a throttling GPU (or `--demo`).
 
 ### 8.2 CI (`.github/workflows/ci.yml`)
 
-- Triggers: pull requests, pushes to `main`, `v*` tags. Top-level `permissions: contents: read`, `timeout-minutes` on every job, `actions/checkout` with `persist-credentials: false`.
-- Jobs:
-  - `cargo fmt --check`
-  - `cargo clippy --all-targets --locked -- -D warnings` (with `allow-unwrap-in-tests` in `clippy.toml`)
-  - `cargo test --locked` on x86_64 and aarch64 (a native arm runner; the label `ubuntu-24.04-arm` exists in GitHub's docs, and the first M0 run confirms it for this repo)
-  - `cargo build --release --locked`
-  - `cargo build --no-default-features` (the no-NVML build)
-  - MSRV job `cargo +1.88 check --all-targets --locked`
-  - `tests/pty.sh`, and `tests/cpu.sh` as an advisory step (from M0b)
-  - `cargo-deny` (advisories, licences, bans, sources; `deny.toml`): it covers the vulnerability audit and keeps copyleft crates, `chrono` and `openssl` out. It is installed with `cargo install --locked cargo-deny@0.22.3`, because `EmbarkStudios/cargo-deny-action` builds a Docker image whose base is not pinned, which `actions.lock` cannot cover [V]
-  - no-Python check: `git ls-files '*.py'` must be empty; a grep warns on history words ("now", "no longer", "instead of") in the repository's Markdown files, skipping this design record (the layering rules run inside `cargo test`)
-  - `zizmor` (`zizmorcore/zizmor-action`, zizmor pinned to 1.33.1) with no findings; the action defaults to `advanced-security: true`, which uploads SARIF and needs `security-events: write`, so set `advanced-security: false` to keep `contents: read` [V]. zizmor accepts tag-pinned `uses:` when `actions.lock` covers them; without the lockfile it requires hash pins [V]
-  - action-lock check: `gh actions-lock --verify` (the extension pinned with `gh extension install github/gh-actions-lock --pin v0.5.1`), which fails when the lockfile is incomplete or a pin would be rejected
-- Hygiene: pin every action to a release tag and lock with `gh actions-lock` (writes `.github/workflows/actions.lock`; re-run after any `uses:` change); `.github/dependabot.yml` for `cargo` and `github-actions`, weekly. Dependabot bumps change `uses:` pins but cannot regenerate the lock, so those pull requests fail the action-lock check until someone re-runs the tool on their branch; a comment in `.github/dependabot.yml` says so. Commit `Cargo.lock`.
-- Release job on `v*` tags, added in M7 only if the owner then chooses to publish binaries (decision 15): gnu targets for x86_64 and aarch64, built on the oldest practical runner for the glibc floor. Until then the install path is `cargo install --git`.
-- Clippy `disallowed-methods` (in `clippy.toml`, exact paths, section 6) forbids every `Device` setter and non-GET `ureq` call, keeping the read-only promise.
+Triggers: pull requests, pushes to `main`, `v*` tags. Top-level `permissions: contents: read`; `timeout-minutes` on every job; `actions/checkout` with `persist-credentials: false`.
 
----
-
-## 9. Milestones
-
-Each milestone is a small, reviewable commit (or a few) on `main` that ends with something to show; there are no feature branches or pull requests (decision 19). M0a to M2 already give a Flare-look tool without a GPU. The README is written in M7, with usage and `--snapshot` images. `HANDOVER.md` is the owner's goal note: it stays outside the repository and is never committed.
-
-| # | Milestone | Demo |
-|---|---|---|
-| M0a | Crate (lib + thin bin), `Cargo.toml` (clap only), lints, `clippy.toml`, `cli.rs` with `tests/cli.rs`, `tests/layering.rs`, `deny.toml`, CI (fmt, clippy, test, deny, zizmor, dependabot, action lock and its check, no-Python check, MSRV) | CI green on an empty UI |
-| M0b | `app/terminal.rs` (guard, `FrameWriter`, panic hook, signal thread, input thread), header and tabs, `tests/pty.sh` | `flare-top` shows the header, quits on `q`; `kill -TERM` and a forced panic leave the terminal clean |
-| M1 | `model/` (Metric, Batch, Source, runner, Series, Store, Alarm, Derived), `flare/` (scanner, `metrics.rs`, fetch, `FlareSource`), `ureq` and its `disallowed-methods` entries, ledger lines, UNREACHABLE and recovery, fixture and parser tests, **`tests/extension.rs` as the compile gate for the plug-in types** | Live numbers against a real Flare; stop it and the header turns UNREACHABLE, start it and it recovers with no spike |
-| M2 | Theme (`terminal` and `flare` looks, `--theme`) and depth detection, `Glyphs` with charset detection, plot and meter widgets, `Panel`, `PanelFrame`, `plan()`, Overview 2x2 grid, compact mode, hint bar, `--demo`, `--snapshot` (text, ANSI, SVG), render and snapshot tests | `flare-top --demo` at 160x48 and 80x24 looks like Flare, no hardware needed |
-| M3 | `gpu/`: `nvml-wrapper`, the `nvml` feature and the `Device` setters in `disallowed-methods`, `GpuBackend`, `GpuSource`, `GpuBand`, GPU page with plots and process table, throttle decode, `--gpu`, `--no-gpu`, NVML-absent line | Flare and GPUs together, live; run in a container without NVML to see the message |
-| M4 | Server page: requests (with parked and rejected), latency (`Agg::Buckets`, `Window::quantile`), engine, KV bar, prefix and host caches, offload, engram, first-response median, Flare process; every const of the fixture | Panels appear and hide against different Flare versions: the owner's pre-`v0.7.5` build hides the latency panel and the exact KV figures, `v0.7.7` shows them all |
-| M5 | `?` help with diagnostics, pause, reset, stale dimming, `↻ restarted`, alarms and tab markers, `--once` (and `--verbose`), non-TTY fallback, `NO_COLOR`, 256 and 16-colour looks | `flare-top --once \| less`; light-terminal and `NO_COLOR` runs |
-| M6 | PCIe lane, `gpu/unified.rs` and unified-memory display, capability cache, many-GPU ladder, aarch64 CI | PCIe rates appear; `--demo` and unit tests show the unified-memory card. No GB10, Jetson or multi-GPU box is available (decision 17), so the README marks the unified-memory path untested on real hardware |
-| M7 | `--ascii`, block plots, README with `--snapshot` SVG images and usage, `docs/ARCHITECTURE.md`, `docs/ADDING-A-PANEL.md`, release workflow | `cargo install --git https://github.com/combor/flare-top` |
-
-### 9.1 Done when
-
-Carried over from the earlier spec, and checked in the last milestone (M7):
-- `cargo test`, `cargo clippy` and `cargo fmt --check` pass locally and in CI, and the zizmor job is clean.
-- Against a running Flare server on an NVIDIA GPU: the full-screen view shows every section; its figures move under load; `--once` prints a full report; stopping Flare shows UNREACHABLE without exiting, and starting it again recovers.
-- A README with usage documentation exists.
-- Each milestone commit message lists what was tested by hand (the NVML checklist: a discrete GPU, a multi-GPU box if available, NVML absent, a throttling GPU) and anything left out.
-
----
-
-## 10. Owner decisions
-
-The owner answered each question on 2026-12-19. The design follows these answers; where an answer differed from the recommendation, the sections named were revised to match.
-
-| # | Question | Decision |
-|---|---|---|
-| 1 | Delivery: one pull request (as the earlier spec said) or stacked milestones M0a to M7? | Stacked milestones. Each is reviewable and demoable (section 9), and is committed directly to `main` (decision 19). |
-| 2 | Tabs (Overview, GPU, Server) or everything on one screen? | Tabs. Overview is Flare's own look with a GPU band; detail pages avoid the 160x48 crush. |
-| 3 | Header text: a ` FLARE ` chip plus `/ TOP` (Flare's own says `/ HELIOS`), or a plain title? | Plain title: `flare-top` in bold cyan, no ` FLARE ` chip, so it never looks like an NVIDIA product. The README (M7) carries the line "not affiliated with or endorsed by NVIDIA" (sections 2.2 to 2.4, 7.3). |
-| 4 | Default interval 1.0 s or Flare's own 0.5 s? | 1.0 s. A remote scrape is 50 KB or more on a two-worker server; 1 s gives a 2 s rate window of 2 to 3 samples. `--interval 0.5` works. |
-| 5 | Paint the dark navy canvas by default, ignoring the terminal theme? | No. The default `terminal` look keeps the terminal's own background and foreground and uses Flare's colours for series, states and chips. Flare's painted canvas stays available as `--theme flare` (sections 2.7, 2.8, 4.4, 7.1). |
-| 6 | Add a red Alert colour, the one deviation from Flare's palette? | Yes. |
-| 7 | Draw to stdout, not stderr? | stdout. Flare uses stderr because stdout carries its logs; flare-top is the program's UI. |
-| 8 | Restart: keep history with a gap (design) or clear it (earlier spec)? | Keep with a gap; `r` clears. |
-| 9 | Pause: drop samples while sources keep polling, or freeze the view and keep sampling? | Drop samples. Least code. |
-| 10 | HTTP timeout 2 s with a `slow` chip, rather than at most the interval? | 2 s with a `slow` chip, to avoid false UNREACHABLE. |
-| 11 | Hide VERIFY and ACCEPTANCE for non-speculative models? | Keep them visible (flat), as Flare's own dashboard does. The rule is explicit (a zero total when `flare_speculative_draft_tokens` is present); hiding them is a one-line `visible()` change. |
-| 12 | Numbers: three significant digits (`129`) or Flare's exact text (`129.0`, `18.4k`)? | Three significant digits; no jitter. |
-| 13 | Wall-clock time in the header? | Yes: local `HH:MM` via `jiff` (2 packages, about +0.3 MB), as the earlier spec asked. |
-| 14 | `/health` and `/v1/worker` (Parallax) in v1? | No. `flare parallax` already monitors the worker in the same look; a Parallax page is the first post-v1 plug-in and worked example. |
-| 15 | Release artefacts: glibc floor, publish binaries or only `cargo install --git`? | `*-unknown-linux-gnu` only, installed with `cargo install --git`. Whether to publish binaries is decided at M7 (section 8.2). |
-| 16 | Which Flare release to pin and test against? | `v0.7.7` (`7af4768`), the latest release on 2026-12-19. It only adds metrics over the studied commit (latency histograms, parked requests, admission rejections), which the Server page uses (sections 3.1, 3.2). The owner's installed build (`0.7.4.r20261214.g15547d8`, between `v0.7.4` and `v0.7.5`) hides the latency panel and the exact KV figures until Flare is updated. |
-| 17 | Hardware for validation: does the owner have a GB10, a Jetson or a multi-GPU box? | None. The unified-memory path (M6) is built from NVML's documented behaviour and tested with unit tests and `--demo`; the README marks it untested on real hardware. The multi-GPU layouts are checked with `--demo` only. |
-| 18 | GPU memory figure: `used` (matches `nvidia-smi` and nvtop) or `total - free` (includes driver-reserved memory)? | `used`, with `reserved` in the GPU detail. |
-| 19 | Branches and pull requests, or commits straight to `main`? | Straight to `main`: no feature branches and no pull requests (owner instruction). CI runs on every push to `main`; Dependabot still opens its own pull requests. |
-
----
-
-## Appendix A. References
-
-`$FLARE` = a local clone of https://github.com/NVIDIA/hyperflare-inference at commit `a0df39b` (Apache-2.0; study only, no code is copied). Upstream: https://github.com/NVIDIA/hyperflare-inference. Release tags were read through `gh api` (`repos/NVIDIA/hyperflare-inference/contents/<path>?ref=v0.7.5`). Line references in this document are at `a0df39b` unless they say `v0.7.7`.
-
-**Re-checked at the pinned `v0.7.7`** (`7af4768`, 2026-12-18) [V]: every quoted metric name in `metrics.rs` is a superset of `a0df39b`'s (nothing removed or renamed); the earlier spec's 59 names are present; `/metrics` still negotiates `?format=` (test `metrics_format_follows_query_then_ranked_accept_then_prometheus`); HTTP still runs on two tokio workers (`server.rs:815`); only `/health`, `/metrics` and `/v1/worker` sit outside the auth layer (`server.rs:1157-1160`); `/v1/models` still carries `root` and `flare.max_concurrency` (`models.rs:107`, `:227`); `touch_activity` is still called only from wake, idle-sleep, admission, speech and websocket paths, never from `/metrics` or `/v1/models`; the dashboard constants are unchanged (`dashboard.rs:49-58`). The owner's installed package `flare-inference-local 0.7.4.r20261214.g15547d8` was placed with `gh api repos/NVIDIA/hyperflare-inference/compare/v0.7.4...15547d8` (63 ahead) and `.../compare/15547d8...v0.7.5` (35 behind).
-
-Earlier spec: `git -C /home/combor/src/github.com/combor/flare-top show c28e718:HANDOVER.md`.
-
-**Flare source (paths under `$FLARE`)**
-
-| Topic | Where |
+| Job | Runs |
 |---|---|
-| Constants, palette | `helios/src/server/dashboard.rs:49-58` |
-| Start-up gating (stderr TTY, `TERM`) | `dashboard.rs:98-110`; phase lines before it, `flare-cli/src/main.rs:892`, `:975` |
-| Render loop, 50 ms wake, 500 ms redraw | `dashboard.rs:136-191` |
-| Navigation keys | `dashboard.rs:290-330` |
-| Canvas paint | `dashboard.rs:339`, `:575` |
-| Tab bar | `dashboard.rs:349-377`; tab label `dashboard/worker.rs:108-114` |
-| Rates | `dashboard.rs:427-477` |
-| Header | `dashboard.rs:536-565`; title from `server.rs:994-997` |
-| Overview, compact switch, worker rows | `dashboard.rs:567-686`, `:585`, `:605-612` |
-| Plot, y bounds, gutter labels, legend names | `dashboard.rs:694-760`, `:716-720`, `:740-756`; legend datasets `:654-655` |
-| Scheduler footer, idle-bin colour | `dashboard/scheduler.rs:243-247`, `:182`, `:350` |
-| Render tests at odd sizes | `dashboard.rs:1043-1098` |
-| Prefill plot (in-process) | `helios/src/server/dashboard/prefill.rs` |
-| Parallax decode | `helios/src/server/dashboard/worker.rs:945-1066` |
-| `flare parallax` (HTTP monitor) | `flare-cli/src/parallax.rs:57-125`, `flare-cli/src/cli.rs:84-101` |
-| JSON `Snapshot` | `helios/src/server/metrics.rs:101-198`, `:494-539`; `server.rs:1717-1740` |
-| Format negotiation | `helios/src/server/metrics.rs:203-252` |
-| HTTP workers, auth layering | `helios/src/server.rs:774`, `:1099-1102` |
-| `/metrics` handler | `helios/src/server.rs:1712-1743` |
-| `touch_activity` (definition, callers) | `helios/src/server.rs:418`; `:1254`, `:1424`, `:1463-1508`, `:1958`, `:1975`; `websocket.rs:316` |
-| Default bind | `helios/src/server/config.rs:617` |
-| `/v1/models` card, `max_concurrency` | `helios/src/server/models.rs:107`, `:227-232`, `:455-457` |
-| Speculative series skipped when idle | `helios/src/server/metrics.rs:1264-1288`, `:1293` |
-| Host-cache rate gauges are estimators | `helios/src/server/metrics.rs:1670-1678`; `selene/src/levels.rs:38-95`; `selene/src/store.rs:535-536` |
-| `last_error` latch | `helios/src/async_transfer/worker.rs:1536`, `:1745`; `ring.rs:141-183` |
-| Scheduler execution counters | `helios/src/server/metrics.rs:1184-1196` |
-| KV in-use definition | `helios/src/server/metrics.rs:1795-1806` |
-| Process start time (boot id) | `eos/src/process.rs:88-89` |
-| NVML never shut down | `helios/src/nvml.rs:6-11` |
-| Remote dashboard, PREFILL rate, `unwrap_or(0.0)`, GPU table | `flare-cli/src/orbit/dashboard.rs:602-609`, `:630-631`, `:666-730` |
-| Integrated GPUs, unified memory | `flare-cli/src/orbit/gpu.rs:56-121`, `:81-93`; `helios/src/runtime_core/memory.rs:135-139` |
-| Hardware monitor design | `flare/src/hardware_monitor.rs:48`, `:72-95` |
-| Reset detection | `flare/src/dashboard.rs:95-101` |
-| Weight bandwidth is an estimate | `docs/orbit.md:214-215` |
-| Metric docs | `docs/api.md:195-275` |
+| Format | `cargo fmt --check` |
+| Clippy | `cargo clippy --all-targets --locked -- -D warnings` |
+| Test | `cargo test --locked` on `ubuntu-24.04` and `ubuntu-24.04-arm` |
+| Build | `cargo build --release --locked`; `cargo build --no-default-features --locked` |
+| Minimum Rust | `cargo +1.88 check --all-targets --locked` |
+| Dependencies | `cargo install --locked cargo-deny@0.22.3`, then `cargo deny --locked check` against `deny.toml` (advisories, permissive licences only, `chrono` and `openssl` banned, crates.io only) |
+| Repository rules | no `*.py` files; a warning for history words in Markdown files other than this one |
+| Workflow audit | `zizmorcore/zizmor-action` with zizmor 1.33.1, `advanced-security: false`, no findings |
+| Action lock | `gh actions-lock --verify` (extension `github/gh-actions-lock` v0.5.1) |
+| Terminal restore, CPU | `tests/pty.sh`; `tests/cpu.sh` advisory |
 
-**Crates and docs.** ratatui 0.30: https://ratatui.rs/highlights/v030/ and https://docs.rs/ratatui/0.30.2/ . ratatui issue on synchronized output: https://github.com/ratatui/ratatui/issues/3002 . Snapshot testing: https://ratatui.rs/recipes/testing/snapshots/ . ureq: https://docs.rs/ureq/3.6.0/ . nvml-wrapper: https://crates.io/crates/nvml-wrapper . jiff: https://crates.io/crates/jiff . NVML API: https://docs.nvidia.com/deploy/nvml-api/ (deprecations: https://docs.nvidia.com/deploy/nvml-api/deprecations.html). Synchronized output spec: https://github.com/contour-terminal/vt-extensions/blob/master/synchronized-output.md . `NO_COLOR`: https://no-color.org/ . RUSTSEC-2026-0543 (chrono): https://rustsec.org/advisories/RUSTSEC-2026-0543.html . Container toolkit capabilities: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html . zizmor action: https://github.com/zizmorcore/zizmor-action .
+Actions are referenced by release tag and pinned to commits in `.github/workflows/actions.lock` by `gh actions-lock`. Dependabot updates `cargo` and `github-actions` weekly with a 7-day cooldown; an action bump needs `gh actions-lock` re-run on its branch. `Cargo.lock` is committed. A release job for gnu binaries on x86_64 and aarch64 is optional.
 
-**Reference apps (ideas only; nvtop and iatop are GPL, never copy code).** btop (https://github.com/aristocratos/btop): painted background, gradients, BSU/ESU. bottom (https://github.com/ClementTsang/bottom): ratatui plus `nvml-wrapper`, thread and channel model. nvtop (https://github.com/Syllo/nvtop): per-vendor vtable, NVML via `dlopen`. nvitop (https://github.com/XuehaiPan/nvitop): intensity colouring, size-based modes. all-smi (https://github.com/lablup/all-smi): `Option` for unavailable metrics, capability cache. infertop (https://github.com/qazi0/infertop): LLM-server metrics monitor, `--once`. llm-visuals (https://github.com/DingoOz/llm-visuals): `--demo`. gitui, yazi, trippy, bandwhich: component, coalescing and model-with-two-renderers patterns.
+---
 
-**Prototypes** (throwaway crates in a temporary scratch directory during the research; not kept). `ft-sketch`: a throwaway sketch crate (about 2k lines, 10 tests) that produced the numbers marked [V] and the mock-ups; it uses a closed-enum data model, so it is a source of measurements and widget shapes, not of the final types. `verify-design`: about 2,060 lines, lib + bin, with the section 6 dependencies; it compiles the core types, recipes A to D, the main loop, `FrameWriter`, `Screen`, theme, layout planner, plot, meter, a ureq fetcher, an NVML reader and a clap CLI, and passes 19 tests on 1.100.1 and 1.88.0. `constprobe`: the revised types (`Agg`, `Alarm`, `Page` as data, recipes A to C) with stand-in types, compiled on both toolchains. `jiffprobe`: local time with `jiff`.
+## 9. Build order
 
-## Appendix B. Verify early
+| # | Contents | Shows |
+|---|---|---|
+| M0a | Crate (lib + thin bin), lints, `clippy.toml`, `cli.rs`, `deny.toml`, CI, Dependabot, `tests/cli.rs`, `tests/layering.rs` | CI green |
+| M0b | `app/terminal.rs` (guard, `FrameWriter`, panic hook, signal and input threads), header and tabs, `tests/pty.sh` | Header shows; `q`, SIGTERM and a forced panic leave the terminal clean |
+| M1 | `model/` (Metric, Batch, Source, runner, Series, Store, Alarm, Derived); `flare/` (scanner, `metrics.rs`, fetch, `FlareSource`); `ureq` and its `disallowed-methods`; ledger lines; UNREACHABLE and recovery; fixture and parser tests; `tests/extension.rs` | Live numbers; stopping Flare shows UNREACHABLE, restarting recovers with no spike |
+| M2 | Theme and looks, depth detection, `Glyphs`, plot and meter widgets, `Panel`, `PanelFrame`, `plan()`, Overview grid, compact mode, hint bar, `--demo`, `--snapshot`, render and snapshot tests | `--demo` at 160x48 and 80x24 |
+| M3 | `gpu/`: `nvml-wrapper`, the `nvml` feature and the `Device` setters in `disallowed-methods`; `GpuBackend`, `GpuSource`, `GpuBand`, GPU page with plots and process table, throttle decode, `--gpu`, `--no-gpu`, NVML-absent line | Flare and GPUs together; the message without NVML |
+| M4 | Server page: requests, latency (`Agg::Buckets`, `Window::quantile`), engine, KV bar, prefix and host caches, offload, engram, first-response median, Flare process | Panels appear and hide across Flare versions |
+| M5 | `?` help and diagnostics, pause, reset, stale dimming, `↻ restarted`, alarms and tab markers, `--once` and `--verbose`, non-TTY fallback, `NO_COLOR`, 256 and 16-colour rendering | `flare-top --once \| less`; light-terminal and `NO_COLOR` runs |
+| M6 | PCIe lane, `gpu/unified.rs` and unified-memory display, capability cache, many-GPU layouts | PCIe rates; the unified-memory card in `--demo` |
+| M7 | `--ascii`, block plots, optional release job | `cargo install --git https://github.com/combor/flare-top` |
 
-| Item | Why it matters |
+Done when: `cargo test`, `cargo clippy` and `cargo fmt --check` pass and the zizmor job is clean; against a running Flare on an NVIDIA GPU the full-screen view shows every section, its figures move under load, `--once` prints a full report, and stopping Flare shows UNREACHABLE without exiting while starting it again recovers.
+
+---
+
+## 10. Flare references
+
+Paths in `NVIDIA/hyperflare-inference` at `v0.7.7`.
+
+| Topic | Path |
 |---|---|
-| Real crate builds and tests on Rust 1.88 | The scaffold passes `check` and `test` on 1.88.0; the real crate needs its own CI job |
-| `ratatui`-bound types (`Cx`, `Panel::render`, `Theme` with `Look`), `GpuBackend`, `Agg::Buckets` and `Window::quantile` | The scaffold compiled earlier shapes of the first three; the later shapes were compiled only against stand-in types or not at all. M1's `tests/extension.rs` settles the first three, M4 the histogram parts |
-| `ubuntu-24.04-arm` runner availability for this repo | aarch64 CI; confirm on the first M0a run |
-| NVML on GB10 and Jetson: `NOT_SUPPORTED` fields, unified memory, the minimum driver for `nvmlDeviceGetMemoryInfo_v2` | Only third-party reports. The owner has no such hardware (decision 17), so this stays open after v1 and the README says so |
-| Process exit while an NVML call is wedged | `process::exit` runs library atexit handlers; untested |
-| `Ctrl-Z` in raw mode | Arrives as a key; behaviour unspecified |
-| `jiff` in a container without `/etc/localtime` | Expected to read UTC; untested |
-| HashMap lookup cost in the Prometheus scan | Estimated 25 µs per scrape; re-measure in M1 |
-| Scrape size and parse time on a live `v0.7.7` | The request histograms add roughly 400 lines to the 772-line capture; re-measure size and parse time in M1 against a `v0.7.7` server, since the owner's own build predates them |
-| The default `terminal` look on light themes | Flare's hues have 1.6 to 3.5:1 contrast on white; check readability in M5 and decide whether `flare-light` moves into v1 |
-| Flare's `[R]` gating claims for `flare_sleeping` and `process_*`, and "no counter renamed" outside `metrics.rs` | The names in `metrics.rs` were diffed across `v0.6.0`, `v0.7.4`, `v0.7.5`, `a0df39b`, `v0.7.6` and `v0.7.7`; names emitted from other files were not |
-| The eventfd leak on NVML init and shutdown | Flare reports it; not reproduced on driver 620.85.02, so `Box::leak` stays as a precaution |
-| `cargo install --git` on this layout | Single package with a library and one binary; expected to work |
-
-Settled by checks during the research: the `ESC[;m` quirk under `NO_COLOR` (confirmed, fixed by `force_color_output(true)`), `signal-hook` 0.3 against crossterm's copy (same 0.3.18), ureq proxy and timeout behaviour (as designed), exact `disallowed-methods` paths (work; wildcards do not), `cargo install --path .` (installs one binary).
+| Built-in dashboard: palette, timing, layout, plots | `helios/src/server/dashboard.rs` |
+| Metrics exposition, format negotiation, histograms and buckets | `helios/src/server/metrics.rs` |
+| HTTP workers, routes and auth layer, activity timer | `helios/src/server.rs` |
+| `/v1/models` card | `helios/src/server/models.rs` |
+| Default listen address | `helios/src/server/config.rs` |
+| `async_transfer` error codes | `helios/src/async_transfer/ring.rs` |
+| Flare's own NVML use | `helios/src/nvml.rs` |
+| `flare parallax`, `flare orbit dashboard` | `flare-cli/src/parallax.rs`, `flare-cli/src/orbit/dashboard.rs` |
