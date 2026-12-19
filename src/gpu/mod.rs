@@ -13,6 +13,7 @@ pub mod panels;
 pub mod procs;
 pub mod source;
 pub mod throttle;
+pub mod unified;
 
 use std::{fmt, time::Duration};
 
@@ -31,20 +32,26 @@ use source::GpuSource;
 
 /// The GPU source's name.
 pub const NAME: &str = "gpu";
+/// The PCIe lane's name.
+pub const PCIE: &str = "pcie";
 
-/// The GPU feature: NVML behind `GpuSource`, and the GPU panels.
+/// The GPU feature: NVML behind two `GpuSource`s, the fast figures and the
+/// slow PCIe lane (one NVML session), and the GPU panels.
 pub fn feature(selectors: Vec<GpuSelector>, interval: Duration) -> Feature {
     #[cfg(feature = "nvml")]
-    let backend = nvml::NvmlBackend;
+    let backend = nvml::NvmlBackend::default;
     #[cfg(not(feature = "nvml"))]
-    let backend = NoNvml;
-    feature_with(Box::new(GpuSource::new(backend, selectors, interval)))
+    let backend = || NoNvml;
+    feature_with(vec![
+        Box::new(GpuSource::new(backend(), selectors.clone(), interval)),
+        Box::new(GpuSource::pcie(backend(), selectors, interval)),
+    ])
 }
 
-/// The same feature around another source (`--demo`).
-pub fn feature_with(source: Box<dyn Source>) -> Feature {
+/// The same feature around other sources (`--demo`).
+pub fn feature_with(sources: Vec<Box<dyn Source>>) -> Feature {
     Feature {
-        sources: vec![source],
+        sources,
         derived: Vec::new(),
         alarms: alarms::alarms(),
         panels: panels::panels(),
@@ -148,6 +155,10 @@ pub struct GpuReading {
     pub enc_pct: Option<f64>,
     /// Decoder utilisation, %.
     pub dec_pct: Option<f64>,
+    /// PCIe receive, bytes per second over a 20 ms sample (PCIe lane).
+    pub pcie_rx: Option<f64>,
+    /// PCIe transmit, bytes per second over a 20 ms sample (PCIe lane).
+    pub pcie_tx: Option<f64>,
 }
 
 impl GpuReading {
@@ -168,15 +179,31 @@ pub struct GpuFrame {
     pub gpus: Vec<GpuReading>,
     /// The processes on them, when this read covered the medium tier.
     pub procs: Option<Vec<GpuProc>>,
+    /// Which figures NVML cannot give, and which failed this read.
+    pub fields: Option<FieldReport>,
 }
 
-/// What a read covers beyond the fast figures.
+/// Per-GPU figures NVML does not support (asked once, never again) and
+/// figures whose last read failed, with why: a fact for the diagnostics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldReport {
+    /// `(GPU index, figure)` NVML does not support.
+    pub unsupported: Vec<(u16, &'static str)>,
+    /// `(GPU index, figure, reason)` that failed this read.
+    pub failing: Vec<(u16, &'static str, String)>,
+}
+
+/// What a read covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Want {
+    /// The fast figures (every poll of the GPU source).
+    pub fast: bool,
     /// The process lists (every 2 s).
     pub procs: bool,
     /// The fan speed (every fifth poll).
     pub fan: bool,
+    /// PCIe throughput: two 20 ms samples, so it has a lane of its own.
+    pub pcie: bool,
 }
 
 /// The seam between the schedule and the vendor library: NVML, or `--demo`.
@@ -309,6 +336,25 @@ pub fn publish(frame: GpuFrame, out: &mut Batch) {
     if let Some(procs) = frame.procs {
         out.fact(GpuProcs(procs));
     }
+    if let Some(fields) = frame.fields {
+        out.fact(fields);
+    }
+}
+
+/// Turns a PCIe-lane frame into its two metrics, and nothing else: the fast
+/// source owns every other GPU metric.
+pub fn publish_pcie(frame: &GpuFrame, out: &mut Batch) {
+    for gpu in frame.gpus.iter().filter(|g| !g.lost) {
+        let instance = Instance::Index(gpu.index);
+        for (metric, value) in [
+            (&metrics::PCIE_RX, gpu.pcie_rx),
+            (&metrics::PCIE_TX, gpu.pcie_tx),
+        ] {
+            if let Some(value) = value {
+                out.push_at(metric, instance.clone(), value);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +395,7 @@ mod tests {
                 GpuReading::lost(1),
             ],
             procs: Some(Vec::new()),
+            fields: None,
         };
         let mut batch = Batch::default();
         publish(frame, &mut batch);

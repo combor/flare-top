@@ -1,6 +1,6 @@
 ---
 source: tests/render.rs
-assertion_line: 514
+assertion_line: 521
 expression: "snapshot::to_text(&render(&gpu_page(&[\"--demo\"]), 160, 48))"
 ---
  flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo                                             flare ● 12.0 ms · nvml ● 1.00 ms · every 1.0 s   14:05
@@ -36,7 +36,7 @@ expression: "snapshot::to_text(&render(&gpu_page(&[\"--demo\"]), 160, 48))"
 │                                                                              ││                                                                              │
 ╰ −120s ────────────────────────────────────────────────────────────────── now ╯╰ −120s ────────────────────────────────────────────────────────────────── now ╯
 ╭ GPU 0 · NVIDIA RTX PRO 2000 Blackwell · 00000000:65:00.0 ─────────────────────────────────────────────────────────────────────────────────────── driver demo ╮
-│ SM 2850 / 3090 MHz   MEM CLOCK 14001 / 14001 MHz   P-STATE P0   PCIe Gen5 x8 (link max Gen5 x8)   FAN 35%                                                    │
+│ SM 2850 / 3090 MHz   MEM CLOCK 14001 / 14001 MHz   P-STATE P0   PCIe Gen5 x8 (link max Gen5 x8)   RX 1.02 GB/s · TX 325 MB/s (20 ms sample)   FAN 35%        │
 │ MEM 13.6/16.0 GiB   RESERVED 345 MiB   MEM BUSY 40%   POWER 61/70 W   TEMP 73°C (slowdown 95°C)                                                              │
 │ THROTTLE sw power cap                                                                                                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

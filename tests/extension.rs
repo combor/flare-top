@@ -183,6 +183,7 @@ fn recipes_b_c_d_e_reach_the_store_and_the_screen() {
         compact: false,
         width: 40,
         stale: None,
+        focused: false,
     };
     for panel in &panels {
         assert!(panel.visible(&store), "{} is visible", panel.id());

@@ -11,7 +11,7 @@ use ratatui::{
 
 use crate::{
     flare::{self, prom::ScanStats},
-    gpu::{self, GpuInventory},
+    gpu::{self, FieldReport, GpuInventory},
     model::{fmt, store::Health},
     ui::theme::Role,
 };
@@ -24,7 +24,14 @@ const KEYS: &[(&str, &str)] = &[
     ("space", "pause or resume; samples are dropped while paused"),
     ("r", "clear the plots' history"),
     ("[ ]", "select a GPU (GPU page)"),
-    ("↑ ↓", "scroll the process table (GPU page)"),
+    (
+        "↑ ↓",
+        "scroll the focused panel: the process table, or the GPU list of 9 or more",
+    ),
+    (
+        "f",
+        "move the focus to the next panel that scrolls (GPU page)",
+    ),
     ("?", "this help; Esc closes it"),
     ("q  Esc  Ctrl-C", "quit"),
 ];
@@ -36,7 +43,8 @@ const LEGEND: &[&str] = &[
     "Gold is a notice and red an alert, debounced. Utilisation is never coloured.",
     "Totals are never coloured, only their change over the last 60 s.",
     "Latency percentiles are estimates from Flare's histogram buckets.",
-    "GPU memory is what nvidia-smi calls used.",
+    "GPU memory is what nvidia-smi calls used; a unified GPU's is the system's RAM.",
+    "PCIe RX/TX is one 20 ms sample, taken every 2 s.",
 ];
 
 impl App {
@@ -73,6 +81,10 @@ impl App {
         }
         if self.gpus {
             lines.push(("gpu", source_line(self.store.health(gpu::NAME))));
+            lines.push(("pcie", source_line(self.store.health(gpu::PCIE))));
+            if let Some(fields) = self.store.fact::<FieldReport>() {
+                lines.push(("nvml has", fields_line(fields)));
+            }
             if let Some(inventory) = self.store.fact::<GpuInventory>() {
                 let version = |v: &Option<String>| v.clone().unwrap_or_else(|| "—".to_owned());
                 lines.push((
@@ -91,6 +103,27 @@ impl App {
             lines.push(("crash", panic.clone()));
         }
         lines
+    }
+}
+
+/// Which figures NVML lacks or failed to give: `no fan on gpu0; power failed
+/// on gpu1 (Unknown Error)`, or `every figure`.
+fn fields_line(fields: &FieldReport) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut unsupported: Vec<String> = Vec::new();
+    for (gpu, figure) in &fields.unsupported {
+        unsupported.push(format!("{figure} on gpu{gpu}"));
+    }
+    if !unsupported.is_empty() {
+        parts.push(format!("no {}", unsupported.join(", ")));
+    }
+    for (gpu, figure, why) in &fields.failing {
+        parts.push(format!("{figure} failed on gpu{gpu} ({why})"));
+    }
+    if parts.is_empty() {
+        "every figure".to_owned()
+    } else {
+        parts.join("; ")
     }
 }
 

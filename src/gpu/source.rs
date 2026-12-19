@@ -1,6 +1,8 @@
 //! `GpuSource`: the schedule around a `GpuBackend`. The inventory is read once
 //! and filtered by `--gpu`; every poll reads the fast figures, every 2 s the
-//! process lists, every fifth poll the fan. When NVML is missing or fails the
+//! process lists, every fifth poll the fan. The PCIe lane is the same type on
+//! its own thread: each PCIe read takes two 20 ms samples per GPU, which must
+//! never hold up the fast figures, so it polls every `max(2 s, interval)`. When NVML is missing or fails the
 //! source says why and retries on a back-off counted in polls, so it never
 //! reads the clock.
 
@@ -16,17 +18,30 @@ use crate::{
 };
 
 use super::{
-    GpuBackend, GpuError, GpuInfo, GpuInventory, Inventory, NAME, Want, metrics, procs, publish,
+    GpuBackend, GpuError, GpuInfo, GpuInventory, Inventory, NAME, PCIE, Want, metrics, procs,
+    publish, publish_pcie,
 };
 
 /// The process lists are read this often.
 const MEDIUM: Duration = Duration::from_secs(2);
 /// The fan is read every this many polls.
 const FAN_EVERY: u64 = 5;
+/// The PCIe lane polls at least this far apart.
+const PCIE_PERIOD: Duration = Duration::from_secs(2);
+
+/// Which figures a source reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    /// Everything but PCIe throughput; publishes the inventory and processes.
+    Fast,
+    /// PCIe throughput only.
+    Pcie,
+}
 
 /// Polls GPUs through a backend.
 pub struct GpuSource<B: GpuBackend> {
     backend: B,
+    lane: Lane,
     selectors: Vec<GpuSelector>,
     tick: Duration,
     shown: Option<GpuInventory>,
@@ -43,8 +58,23 @@ pub struct GpuSource<B: GpuBackend> {
 impl<B: GpuBackend> GpuSource<B> {
     /// A source reading the GPUs `selectors` match (all when empty), polled every `tick`.
     pub fn new(backend: B, selectors: Vec<GpuSelector>, tick: Duration) -> GpuSource<B> {
+        GpuSource::with_lane(backend, Lane::Fast, selectors, tick)
+    }
+
+    /// The PCIe lane for the same GPUs: throughput only, every `max(2 s, tick)`.
+    pub fn pcie(backend: B, selectors: Vec<GpuSelector>, tick: Duration) -> GpuSource<B> {
+        GpuSource::with_lane(backend, Lane::Pcie, selectors, tick.max(PCIE_PERIOD))
+    }
+
+    fn with_lane(
+        backend: B,
+        lane: Lane,
+        selectors: Vec<GpuSelector>,
+        tick: Duration,
+    ) -> GpuSource<B> {
         GpuSource {
             backend,
+            lane,
             selectors,
             tick,
             shown: None,
@@ -69,15 +99,25 @@ impl<B: GpuBackend> GpuSource<B> {
 
 impl<B: GpuBackend> Source for GpuSource<B> {
     fn name(&self) -> &'static str {
-        NAME
+        match self.lane {
+            Lane::Fast => NAME,
+            Lane::Pcie => PCIE,
+        }
     }
 
     fn metrics(&self) -> &'static [&'static Metric] {
-        metrics::ALL
+        match self.lane {
+            Lane::Fast => metrics::ALL,
+            Lane::Pcie => metrics::PCIE_ALL,
+        }
     }
 
     fn essential(&self) -> bool {
-        true
+        self.lane == Lane::Fast
+    }
+
+    fn period(&self, _tick: Duration) -> Duration {
+        self.tick
     }
 
     fn poll(&mut self, out: &mut Batch) -> Result<(), SourceError> {
@@ -98,13 +138,41 @@ impl<B: GpuBackend> Source for GpuSource<B> {
         let Some(shown) = &self.shown else {
             return Ok(());
         };
+        if self.lane == Lane::Pcie {
+            // Integrated GPUs have no PCIe link to measure.
+            let gpus: Vec<GpuInfo> = shown
+                .gpus
+                .iter()
+                .filter(|g| !g.integrated)
+                .cloned()
+                .collect();
+            if gpus.is_empty() {
+                return Ok(());
+            }
+            let want = Want {
+                pcie: true,
+                ..Want::default()
+            };
+            return match self.backend.read(&gpus, want) {
+                Ok(frame) => {
+                    publish_pcie(&frame, out);
+                    Ok(())
+                }
+                Err(error) => {
+                    self.shown = None;
+                    Err(self.fail(error))
+                }
+            };
+        }
         out.fact(shown.clone());
         if shown.gpus.is_empty() {
             return Ok(());
         }
         let want = Want {
+            fast: true,
             procs: self.polls.is_multiple_of(polls_in(MEDIUM, self.tick)),
             fan: self.polls.is_multiple_of(FAN_EVERY),
+            pcie: false,
         };
         self.polls += 1;
         match self.backend.read(&shown.gpus, want) {
@@ -197,7 +265,7 @@ mod tests {
     use super::*;
     use crate::{
         cli::PciBusId,
-        gpu::{GpuFrame, GpuReading, procs::GpuProcs},
+        gpu::{GpuFrame, GpuReading, PCIE, procs::GpuProcs},
         model::metric::Instance,
     };
 
@@ -251,10 +319,13 @@ mod tests {
                         index: g.index,
                         util: Some(50.0),
                         fan_pct: want.fan.then_some(30.0),
+                        pcie_rx: want.pcie.then_some(1.0e6),
+                        pcie_tx: want.pcie.then_some(2.0e5),
                         ..GpuReading::default()
                     })
                     .collect(),
                 procs: want.procs.then(Vec::new),
+                fields: None,
             })
         }
     }
@@ -368,5 +439,45 @@ mod tests {
         assert!(source.poll(&mut batch).is_ok());
         assert!(batch.readings().is_empty());
         assert!(source.backend.wants.is_empty());
+    }
+
+    #[test]
+    fn the_pcie_lane_reads_only_throughput_on_its_own_period() {
+        let mut fast = GpuSource::new(fake(0), Vec::new(), Duration::from_millis(500));
+        let mut lane = GpuSource::pcie(fake(0), Vec::new(), Duration::from_millis(500));
+        assert_eq!((fast.name(), lane.name()), (NAME, PCIE));
+        assert!(fast.essential() && !lane.essential());
+        assert_eq!(
+            lane.period(Duration::from_millis(500)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            GpuSource::pcie(fake(0), Vec::new(), Duration::from_secs(5))
+                .period(Duration::from_secs(5)),
+            Duration::from_secs(5),
+            "never faster than the interval"
+        );
+        let mut batch = Batch::default();
+        lane.poll(&mut batch).expect("a poll");
+        assert_eq!(
+            lane.backend.wants[0],
+            Want {
+                pcie: true,
+                ..Want::default()
+            }
+        );
+        assert_eq!(batch.readings().len(), 4, "RX and TX for two GPUs");
+        assert!(
+            batch
+                .readings()
+                .iter()
+                .all(|r| r.metric.id.starts_with("gpu_pcie_")),
+            "the fast source owns every other GPU metric"
+        );
+        let facts = batch.into_parts().facts;
+        assert!(facts.is_empty(), "no inventory or processes from the lane");
+        let mut batch = Batch::default();
+        fast.poll(&mut batch).expect("a poll");
+        assert!(fast.backend.wants[0].fast && !fast.backend.wants[0].pcie);
     }
 }

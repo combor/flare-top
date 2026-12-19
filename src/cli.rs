@@ -17,7 +17,7 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 pub const MIN_INTERVAL_SECS: f64 = 0.2;
 /// Longest accepted `--interval`, in seconds.
 pub const MAX_INTERVAL_SECS: f64 = 3600.0;
-/// Largest `--demo=GPUS`.
+/// Largest `--demo=GPUS` count.
 pub const MAX_DEMO_GPUS: u16 = 64;
 /// Largest width or height accepted by `--snapshot`.
 pub const MAX_SNAPSHOT_SIDE: u16 = 1000;
@@ -53,10 +53,40 @@ pub struct Config {
     pub theme: ThemeChoice,
     /// What to do: run the monitor, print a report, or render one frame.
     pub mode: Mode,
-    /// Synthetic GPUs to simulate with `--demo`; `None` reads real Flare and GPUs.
-    pub demo: Option<u16>,
+    /// What `--demo` simulates; `None` reads real Flare and GPUs.
+    pub demo: Option<Demo>,
     /// Bearer key for `/v1/models`, from `FLARE_TOP_API_KEY` only.
     pub api_key: Option<ApiKey>,
+}
+
+/// What `--demo` simulates besides Flare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Demo {
+    /// This many discrete GPUs (0 to 64); with two or more the last one throttles.
+    Gpus(u16),
+    /// One GB10-style integrated GPU whose memory is the system's (`--demo=gb10`).
+    Gb10,
+}
+
+impl Demo {
+    /// Parses `--demo`'s value: a GPU count, or `gb10`.
+    pub fn parse(raw: &str) -> Result<Demo, String> {
+        let raw = raw.trim();
+        if raw.eq_ignore_ascii_case("gb10") {
+            return Ok(Demo::Gb10);
+        }
+        match raw.parse::<u16>() {
+            Ok(count) if count <= MAX_DEMO_GPUS => Ok(Demo::Gpus(count)),
+            _ => Err(format!(
+                "'{raw}' is not a GPU count (0 to {MAX_DEMO_GPUS}) or gb10"
+            )),
+        }
+    }
+
+    /// Whether the demo has any GPU.
+    pub fn has_gpus(self) -> bool {
+        self != Demo::Gpus(0)
+    }
 }
 
 /// Which GPUs to show.
@@ -244,16 +274,16 @@ struct Cli {
     #[arg(long, requires = "once")]
     verbose: bool,
 
-    /// Use synthetic Flare and GPU data; no server, GPU or driver is needed [default GPUS: 2]
+    /// Use synthetic Flare and GPU data; no server, GPU or driver is needed. GPUS is a count (default 2) or gb10 for one GPU with unified memory
     #[arg(
         long,
         value_name = "GPUS",
         num_args = 0..=1,
         require_equals = true,
         default_missing_value = "2",
-        value_parser = clap::value_parser!(u16).range(0..=i64::from(MAX_DEMO_GPUS)),
+        value_parser = Demo::parse,
     )]
-    demo: Option<u16>,
+    demo: Option<Demo>,
 
     /// Render one frame at this size, for example 160x48, and exit
     #[arg(long, value_name = "WxH", value_parser = parse_size, conflicts_with = "once")]

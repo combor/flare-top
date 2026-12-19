@@ -44,9 +44,14 @@ impl<'a> PanelFrame<'a> {
     /// Draws the frame; returns the area inside it.
     pub fn render(self, cx: &Cx<'_>, area: Rect, buf: &mut Buffer) -> Rect {
         let muted = cx.theme.role(Role::Muted);
+        let border = if cx.focused {
+            cx.theme.role(Role::Accent)
+        } else {
+            muted
+        };
         let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(muted)
+            .border_style(border)
             .title_top(self.title.left_aligned());
         // Stale data says so where the peak would be.
         if let Some(age) = cx.stale {

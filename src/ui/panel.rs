@@ -149,6 +149,8 @@ pub struct Cx<'a> {
     pub width: u16,
     /// The worst age of the sources this panel needs, when stale.
     pub stale: Option<Duration>,
+    /// This panel has the keyboard, and another on the page could have it.
+    pub focused: bool,
 }
 
 /// A rectangle of the screen with its own figures. Object safe; not `Send`: it
@@ -189,8 +191,13 @@ pub trait Panel {
         &[]
     }
 
-    /// Handles a key; returns whether it did.
-    fn on_key(&mut self, _key: KeyEvent, _ui: &mut UiState) -> bool {
+    /// Whether it takes keys (`↑` `↓`) when focused; `f` moves the focus.
+    fn focusable(&self, _store: &Store) -> bool {
+        false
+    }
+
+    /// Handles a key while focused; returns whether it did.
+    fn on_key(&mut self, _key: KeyEvent, _ui: &mut UiState, _store: &Store) -> bool {
         false
     }
 

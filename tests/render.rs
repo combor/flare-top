@@ -718,8 +718,10 @@ fn every_gpu_layout_is_safe_at_every_size() {
     for args in [
         &["--demo=1"][..],
         &["--demo"],
+        &["--demo=6"],
         &["--demo=8"],
         &["--demo=12"],
+        &["--demo=gb10"],
     ] {
         apps.push(demo_with(args, Depth::TrueColor, Look::Flare));
         apps.push(gpu_page(args));
@@ -1050,4 +1052,82 @@ fn a_recent_failure_raises_an_alert_on_its_tabs_and_figure() {
         Color::Rgb(0xF0, 0x50, 0x6E),
         "the change is red"
     );
+}
+
+#[test]
+fn demo_gb10_at_120x40() {
+    insta::assert_snapshot!(snapshot::to_text(&render(
+        &demo_with(&["--demo=gb10"], Depth::Mono, Look::Terminal),
+        120,
+        40
+    )));
+}
+
+#[test]
+fn a_unified_gpu_shows_system_memory_and_no_pcie() {
+    let text = screen(&render(&gpu_page(&["--demo=gb10"]), 160, 48));
+    assert!(
+        text.contains("╭ GPU 0 · NVIDIA GB10 · unified "),
+        "the detail is tagged\n{text}"
+    );
+    assert!(text.contains("MEM 61."), "{text}");
+    assert!(text.contains("/120 GiB"), "system memory\n{text}");
+    assert!(
+        !text.contains("PCIe") && !text.contains(" RX "),
+        "no link\n{text}"
+    );
+}
+
+#[test]
+fn five_to_eight_gpus_get_narrow_rows() {
+    let text = screen(&render(
+        &demo_with(&["--demo=6"], Depth::Mono, Look::Terminal),
+        120,
+        40,
+    ));
+    let rows: Vec<&str> = text.lines().filter(|l| l.contains("  UTIL ")).collect();
+    assert_eq!(rows.len(), 6, "{text}");
+    for row in rows {
+        assert!(!row.contains("GiB") && !row.contains("/70 W"), "{row}");
+        assert!(row.contains(" W  ") && row.contains("°C"), "{row}");
+    }
+}
+
+#[test]
+fn many_gpus_page_with_the_arrows_and_f_moves_the_focus() {
+    let mut app = gpu_page(&["--demo=12"]);
+    let hint = row(&render(&app, 160, 48), 47);
+    assert!(hint.contains("f focus"), "{hint:?}");
+    for _ in 0..9 {
+        assert!(press(&mut app, KeyCode::Down));
+    }
+    let text = screen(&render(&app, 160, 48));
+    assert!(
+        text.contains("│ ▸  9  UTIL"),
+        "the selection pages down\n{text}"
+    );
+    assert!(text.contains("╭ GPU 9 · "), "{text}");
+    assert!(!text.contains("│    0  UTIL"), "GPU 0 scrolled out\n{text}");
+    assert!(
+        press(&mut app, KeyCode::Char('f')),
+        "the process table takes the keys"
+    );
+    assert!(press(&mut app, KeyCode::Down));
+    let text = screen(&render(&app, 160, 48));
+    assert!(text.contains("╭ GPU 9 · "), "the selection stays\n{text}");
+    // One or two GPUs: nothing to page, so no focus to move.
+    let mut two = gpu_page(&["--demo"]);
+    assert!(!row(&render(&two, 160, 48), 47).contains("f focus"));
+    assert!(!press(&mut two, KeyCode::Char('f')));
+}
+
+#[test]
+fn the_focused_panel_has_an_accent_border() {
+    let mut coloured = demo_with(&["--demo=12"], Depth::TrueColor, Look::Terminal);
+    press(&mut coloured, KeyCode::Char('2'));
+    let buf = render(&coloured, 160, 48);
+    let cyan = Color::Rgb(0x54, 0xD6, 0xDF);
+    let top = row(&buf, 2);
+    assert!(top.starts_with("╭ GPUS · 12"), "{top:?}");
+    assert_eq!(buf[(0, 2)].fg, cyan, "the GPU list has the keyboard");
 }

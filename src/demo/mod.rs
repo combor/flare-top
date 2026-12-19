@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    cli::{GpuSelector, PciBusId},
+    cli::{Demo, GpuSelector, PciBusId},
     feature::Feature,
     flare::{
         self,
@@ -16,7 +16,7 @@ use crate::{
         source::FlareSource,
     },
     gpu::{
-        self, GpuBackend, GpuError, GpuFrame, GpuInfo, GpuReading, Inventory, Want,
+        self, FieldReport, GpuBackend, GpuError, GpuFrame, GpuInfo, GpuReading, Inventory, Want,
         procs::{GpuProc, ProcKind},
         source::GpuSource,
     },
@@ -35,8 +35,10 @@ const LATENCY: Duration = Duration::from_millis(12);
 const GPU_LATENCY: Duration = Duration::from_millis(1);
 const MODELS: &str =
     r#"{"data":[{"id":"demo","root":"demo-model-8b","flare":{"max_concurrency":8}}]}"#;
-/// The name every demo GPU reports.
+/// The name every discrete demo GPU reports.
 const GPU_NAME: &str = "NVIDIA RTX PRO 2000 Blackwell";
+/// The name of the `--demo=gb10` GPU.
+const GB10_NAME: &str = "NVIDIA GB10";
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 const MIB: f64 = 1024.0 * 1024.0;
 
@@ -50,13 +52,16 @@ pub fn source() -> FlareSource {
     FlareSource::with_fetch(ADDRESS, fetch(), None)
 }
 
-/// The GPU feature around `gpus` synthetic GPUs.
-pub fn gpu_feature(gpus: u16, selectors: Vec<GpuSelector>, interval: Duration) -> Feature {
-    gpu::feature_with(Box::new(GpuSource::new(
-        DemoGpus::new(gpus),
-        selectors,
-        interval,
-    )))
+/// The GPU feature (fast figures and PCIe lane) around synthetic GPUs.
+pub fn gpu_feature(kind: Demo, selectors: Vec<GpuSelector>, interval: Duration) -> Feature {
+    gpu::feature_with(vec![
+        Box::new(GpuSource::new(
+            DemoGpus::new(kind),
+            selectors.clone(),
+            interval,
+        )),
+        Box::new(GpuSource::pcie(DemoGpus::new(kind), selectors, interval)),
+    ])
 }
 
 /// Polls each source `samples` times, one simulated second apart, ending at
@@ -445,48 +450,70 @@ impl Server {
     }
 }
 
-/// Synthetic GPUs for `GpuSource`: busy, deterministic, and with two or more
-/// the last one throttles (software thermal, running warm).
+/// Synthetic GPUs for `GpuSource`: busy and deterministic. With two or more
+/// discrete GPUs the last one throttles (software thermal, running warm);
+/// `--demo=gb10` is one integrated GPU whose memory is the system's.
 pub struct DemoGpus {
-    gpus: u16,
+    kind: Demo,
     step: u64,
 }
 
 impl DemoGpus {
-    /// `gpus` synthetic GPUs.
-    pub fn new(gpus: u16) -> DemoGpus {
-        DemoGpus { gpus, step: 0 }
+    /// The GPUs `kind` describes.
+    pub fn new(kind: Demo) -> DemoGpus {
+        DemoGpus { kind, step: 0 }
+    }
+
+    fn count(&self) -> u16 {
+        match self.kind {
+            Demo::Gpus(count) => count,
+            Demo::Gb10 => 1,
+        }
     }
 
     fn throttles(&self, index: u16) -> bool {
-        self.gpus > 1 && index + 1 == self.gpus
+        self.count() > 1 && index + 1 == self.count()
     }
 }
 
 impl GpuBackend for DemoGpus {
     fn inventory(&mut self) -> Result<Inventory, GpuError> {
-        if self.gpus == 0 {
+        if self.count() == 0 {
             return Err(GpuError::NoDevices);
         }
-        let gpus = (0..self.gpus)
-            .map(|index| GpuInfo {
-                index,
-                name: GPU_NAME.to_owned(),
-                uuid: format!("GPU-00000000-0000-4000-8000-{index:012x}"),
-                bus_id: Some(PciBusId {
-                    domain: 0,
-                    bus: u8::try_from(0x65 + u32::from(index)).unwrap_or(u8::MAX),
-                    device: 0,
-                    function: 0,
-                }),
-                max_sm_mhz: Some(3090.0),
-                max_mem_mhz: Some(14001.0),
+        let gpus = match self.kind {
+            Demo::Gb10 => vec![GpuInfo {
+                index: 0,
+                name: GB10_NAME.to_owned(),
+                uuid: "GPU-00000000-0000-4000-8000-00000000gb10".to_owned(),
+                bus_id: None,
+                max_sm_mhz: Some(3003.0),
+                max_mem_mhz: None,
                 slowdown_c: Some(95.0),
-                link_gen_max: Some(5),
-                link_width_max: Some(8),
-                integrated: false,
-            })
-            .collect();
+                link_gen_max: None,
+                link_width_max: None,
+                integrated: true,
+            }],
+            Demo::Gpus(count) => (0..count)
+                .map(|index| GpuInfo {
+                    index,
+                    name: GPU_NAME.to_owned(),
+                    uuid: format!("GPU-00000000-0000-4000-8000-{index:012x}"),
+                    bus_id: Some(PciBusId {
+                        domain: 0,
+                        bus: u8::try_from(0x65 + u32::from(index)).unwrap_or(u8::MAX),
+                        device: 0,
+                        function: 0,
+                    }),
+                    max_sm_mhz: Some(3090.0),
+                    max_mem_mhz: Some(14001.0),
+                    slowdown_c: Some(95.0),
+                    link_gen_max: Some(5),
+                    link_width_max: Some(8),
+                    integrated: false,
+                })
+                .collect(),
+        };
         Ok(Inventory {
             gpus,
             driver: Some("demo".to_owned()),
@@ -499,7 +526,22 @@ impl GpuBackend for DemoGpus {
         self.step += 1;
         let readings = gpus
             .iter()
-            .map(|g| demo_reading(g.index, step, self.throttles(g.index), want))
+            .map(|g| {
+                let mut reading = match (want.fast, g.integrated) {
+                    (false, _) => GpuReading {
+                        index: g.index,
+                        ..GpuReading::default()
+                    },
+                    (true, true) => gb10_reading(step, want),
+                    (true, false) => demo_reading(g.index, step, self.throttles(g.index), want),
+                };
+                if want.pcie && !g.integrated {
+                    let phase = step + u64::from(g.index) * 7;
+                    reading.pcie_rx = Some((1.2e9 + 3.0e8 * wave(phase, 11)).round());
+                    reading.pcie_tx = Some((4.0e8 + 1.0e8 * wave(phase, 17)).round());
+                }
+                reading
+            })
             .collect();
         let procs = want.procs.then(|| {
             let mut procs: Vec<GpuProc> = gpus
@@ -509,10 +551,16 @@ impl GpuBackend for DemoGpus {
                     name: Some("flare".to_owned()),
                     kind: ProcKind::Compute,
                     gpu: g.index,
-                    mem: Some((if self.throttles(g.index) { 11 } else { 13 }) << 30),
+                    mem: Some(
+                        (match (g.integrated, self.throttles(g.index)) {
+                            (true, _) => 58,
+                            (false, true) => 11,
+                            (false, false) => 13,
+                        }) << 30,
+                    ),
                 })
                 .collect();
-            if gpus.iter().any(|g| g.index == 0) {
+            if gpus.iter().any(|g| g.index == 0 && !g.integrated) {
                 procs.push(GpuProc {
                     pid: 1873,
                     name: Some("Xorg".to_owned()),
@@ -526,11 +574,12 @@ impl GpuBackend for DemoGpus {
         Ok(GpuFrame {
             gpus: readings,
             procs,
+            fields: want.fast.then(FieldReport::default),
         })
     }
 }
 
-/// One synthetic GPU at sample `step`; GPUs are out of phase with each other.
+/// One synthetic discrete GPU at sample `step`; GPUs are out of phase.
 fn demo_reading(index: u16, step: u64, throttled: bool, want: Want) -> GpuReading {
     let phase = step + u64::from(index) * 17;
     let held = if throttled { 1.0 } else { 0.0 };
@@ -558,6 +607,36 @@ fn demo_reading(index: u16, step: u64, throttled: bool, want: Want) -> GpuReadin
             .then(|| (35.0 + 3.0 * wave(phase, 37) + 20.0 * held).round()),
         enc_pct: Some(0.0),
         dec_pct: Some(0.0),
+        pcie_rx: None,
+        pcie_tx: None,
+    }
+}
+
+/// The synthetic GB10: memory is the system's 119.7 GiB, no PCIe link, no fan.
+fn gb10_reading(step: u64, _want: Want) -> GpuReading {
+    let util = 78.0 + 6.0 * wave(step, 29);
+    GpuReading {
+        index: 0,
+        lost: false,
+        util: Some(util.round()),
+        mem_busy: Some((util * 0.6).round()),
+        mem_used: Some(((61.5 + 0.8 * wave(step, 53)) * GIB).round()),
+        mem_total: Some(119.7 * GIB),
+        mem_reserved: None,
+        power_w: Some((38.0 + 3.0 * wave(step, 19)).round()),
+        power_limit_w: None,
+        temp_c: Some((64.0 + 2.0 * wave(step, 41)).round()),
+        sm_mhz: Some(2405.0),
+        mem_mhz: None,
+        pstate: Some(0),
+        throttle: Some(0),
+        link_gen: None,
+        link_width: None,
+        fan_pct: None,
+        enc_pct: Some(0.0),
+        dec_pct: Some(0.0),
+        pcie_rx: None,
+        pcie_tx: None,
     }
 }
 

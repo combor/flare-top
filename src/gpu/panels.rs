@@ -31,7 +31,8 @@ use super::{
     GpuInfo, GpuInventory, NAME, alarms,
     metrics::{
         DECODER, ENCODER, FAN, LINK_GEN, LINK_WIDTH, LOST, MEM_BUSY, MEM_CLOCK, MEM_RESERVED,
-        MEM_TOTAL, MEM_USED, POWER, POWER_LIMIT, PSTATE, SM_CLOCK, TEMP, THROTTLE, UTIL,
+        MEM_TOTAL, MEM_USED, PCIE_RX, PCIE_TX, POWER, POWER_LIMIT, PSTATE, SM_CLOCK, TEMP,
+        THROTTLE, UTIL,
     },
     procs::{GpuProc, GpuProcs},
     throttle::{self, Vitals},
@@ -43,6 +44,8 @@ const MIN_BAR: usize = 3;
 const MAX_BAR: usize = 24;
 /// Rows of GPUs a box shows before it summarises.
 const MAX_LISTED: usize = 8;
+/// From this many GPUs a box row shows percentages instead of pairs.
+const NARROW_FROM: usize = 5;
 /// What every GPU panel reads.
 const NEEDS: &[&Metric] = &[&UTIL, &MEM_USED, &POWER, &TEMP];
 
@@ -115,6 +118,8 @@ struct Gpu<'a> {
     fan: Option<f64>,
     enc: Option<f64>,
     dec: Option<f64>,
+    pcie_rx: Option<f64>,
+    pcie_tx: Option<f64>,
 }
 
 impl<'a> Gpu<'a> {
@@ -146,6 +151,8 @@ impl<'a> Gpu<'a> {
             fan: get(&FAN),
             enc: get(&ENCODER),
             dec: get(&DECODER),
+            pcie_rx: get(&PCIE_RX),
+            pcie_tx: get(&PCIE_TX),
         }
     }
 
@@ -301,6 +308,8 @@ struct Columns {
     index: usize,
     memory: usize,
     power: usize,
+    /// Five or more GPUs: percentages instead of pairs.
+    narrow: bool,
 }
 
 impl Columns {
@@ -312,6 +321,7 @@ impl Columns {
             index: widest(&|g| g.info.index.to_string()),
             memory: widest(&|g| g.memory()),
             power: widest(&|g| g.power_text()),
+            narrow: gpus.len() >= NARROW_FROM,
         }
     }
 }
@@ -319,6 +329,9 @@ impl Columns {
 /// One row of a GPU box: index, UTIL and MEM bars, power, temperature and
 /// the 7-cell status field. `marker` is `Some(selected)` in the GPU list.
 fn box_row(cx: &Cx<'_>, gpu: &Gpu<'_>, cols: &Columns, marker: Option<bool>) -> Vec<Seg> {
+    if cols.narrow {
+        return narrow_row(cx, gpu, cols, marker);
+    }
     let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
     let mut segs = vec![text(" ", value)];
     match marker {
@@ -357,6 +370,51 @@ fn box_row(cx: &Cx<'_>, gpu: &Gpu<'_>, cols: &Columns, marker: Option<bool>) -> 
     segs
 }
 
+/// One row of a box of five or more GPUs: percentages, watts and degrees
+/// instead of the memory and power pairs.
+fn narrow_row(cx: &Cx<'_>, gpu: &Gpu<'_>, cols: &Columns, marker: Option<bool>) -> Vec<Seg> {
+    let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
+    let mut segs = vec![text(" ", value)];
+    match marker {
+        Some(true) => segs.push(text("▸ ", cx.theme.role(Role::Accent))),
+        Some(false) => segs.push(text("  ", value)),
+        None => {}
+    }
+    segs.push(text(
+        format!("{:>w$}  ", gpu.info.index, w = cols.index),
+        value,
+    ));
+    if gpu.lost {
+        segs.push(text(
+            format!("{} lost", cx.glyphs.fail),
+            cx.theme.role(Role::Alert),
+        ));
+        return segs;
+    }
+    let (severity, word) = gpu.status();
+    let memory = gpu.mem_fraction();
+    let memory = memory.is_finite().then_some(memory * 100.0);
+    segs.extend([
+        text("UTIL ", muted),
+        Seg::Bar(gpu.util.map_or(f64::NAN, |u| u / 100.0), Hue::Green),
+        text(format!(" {:>4}", fmt::known(gpu.util, percent)), value),
+        text("  MEM ", muted),
+        Seg::Bar(gpu.mem_fraction(), Hue::Purple),
+        text(format!(" {:>4}", fmt::known(memory, percent)), value),
+        text(
+            format!("  {:>5}", fmt::known(gpu.power, |w| format!("{w:.0} W"))),
+            value,
+        ),
+        text(format!("  {:>4}", fmt::known(gpu.temp, celsius)), value),
+        text("  ", value),
+        text(
+            format!("{:<7}", status_text(cx, severity, &word)),
+            severity_style(cx, severity),
+        ),
+    ]);
+    segs
+}
+
 /// The one-GPU card: bars for UTIL, MEM and PWR and the temperature, then
 /// clocks, P-state, link, fan and throttle reasons.
 fn card_rows(cx: &Cx<'_>, gpu: &Gpu<'_>) -> [Vec<Seg>; 2] {
@@ -369,20 +427,28 @@ fn card_rows(cx: &Cx<'_>, gpu: &Gpu<'_>) -> [Vec<Seg>; 2] {
         );
         return [vec![index, line], Vec::new()];
     }
-    let first = vec![
+    // A bar without a known whole (no power limit) is left out, not drawn empty.
+    let bar = |fraction: f64, hue| fraction.is_finite().then_some(Seg::Bar(fraction, hue));
+    let mut first = vec![
         index,
         text("UTIL ", muted),
         Seg::Bar(gpu.util.map_or(f64::NAN, |u| u / 100.0), Hue::Green),
         text(format!(" {:>4}", fmt::known(gpu.util, percent)), value),
         text("  MEM ", muted),
-        Seg::Bar(gpu.mem_fraction(), Hue::Purple),
+    ];
+    first.extend(bar(gpu.mem_fraction(), Hue::Purple));
+    first.extend([
         text(format!(" {}", gpu.memory()), value),
         text("  PWR ", muted),
-        Seg::Bar(gpu.power_fraction(), Hue::Cyan),
-        text(format!(" {}", gpu.power_text()), value),
+    ]);
+    let power_bar = bar(gpu.power_fraction(), Hue::Cyan);
+    let gap = if power_bar.is_some() { " " } else { "" };
+    first.extend(power_bar);
+    first.extend([
+        text(format!("{gap}{}", gpu.power_text()), value),
         text("  TEMP ", muted),
         text(fmt::known(gpu.temp, celsius), value),
-    ];
+    ]);
     let mut facts: Vec<String> = Vec::new();
     if let Some(sm) = gpu.sm {
         facts.push(format!("SM {}", megahertz(sm)));
@@ -522,7 +588,12 @@ impl Panel for GpuBand {
         };
         let gpus: Vec<Gpu<'_>> = infos.iter().map(|i| Gpu::read(cx.store, i)).collect();
         if let [gpu] = gpus.as_slice() {
-            let title = Line::styled(format!(" GPU · {} ", gpu.info.name), bold(cx));
+            let unified = if gpu.info.integrated {
+                " · unified"
+            } else {
+                ""
+            };
+            let title = Line::styled(format!(" GPU · {}{unified} ", gpu.info.name), bold(cx));
             let inner = PanelFrame::new(title).render(cx, area, buf);
             for (y, segs) in (inner.y..inner.bottom()).zip(card_rows(cx, gpu)) {
                 draw_row(cx, Rect { y, ..inner }, buf, &segs);
@@ -633,6 +704,33 @@ impl Panel for GpuList {
         LIST_KEYS
     }
 
+    /// With more GPUs than rows the list pages: `↑` `↓` move the selection.
+    fn focusable(&self, store: &Store) -> bool {
+        store
+            .fact::<GpuInventory>()
+            .is_some_and(|i| i.gpus.len() > MAX_LISTED)
+    }
+
+    fn on_key(&mut self, key: KeyEvent, ui: &mut UiState, store: &Store) -> bool {
+        let step: isize = match key.code {
+            KeyCode::Up => -1,
+            KeyCode::Down => 1,
+            _ => return false,
+        };
+        let Some(inventory) = store.fact::<GpuInventory>() else {
+            return false;
+        };
+        let count = inventory.gpus.len() as isize;
+        let at = inventory
+            .gpus
+            .iter()
+            .position(|g| usize::from(g.index) == ui.gpu_selected)
+            .unwrap_or(0) as isize;
+        let next = (at + step).clamp(0, count - 1) as usize;
+        ui.gpu_selected = usize::from(inventory.gpus[next].index);
+        true
+    }
+
     fn severity(&self, cx: &Cx<'_>) -> Severity {
         cx.store.worst(alarms::ALL)
     }
@@ -672,6 +770,13 @@ impl GpuDetail {
             _ => String::new(),
         };
         push(&mut first, "", gpu.link().map(|l| format!("{l}{link_max}")));
+        if let (Some(rx), Some(tx)) = (gpu.pcie_rx, gpu.pcie_tx) {
+            first.push(Item::noted(
+                "",
+                format!("RX {} · TX {}", fmt::byte_rate(rx), fmt::byte_rate(tx)),
+                "(20 ms sample)".to_owned(),
+            ));
+        }
         push(&mut first, "FAN", gpu.fan.map(percent));
         let mut second = Vec::new();
         push(&mut second, "MEM", Some(gpu.memory()));
@@ -945,7 +1050,11 @@ impl Panel for ProcessTable {
         TABLE_KEYS
     }
 
-    fn on_key(&mut self, key: KeyEvent, _ui: &mut UiState) -> bool {
+    fn focusable(&self, _store: &Store) -> bool {
+        true
+    }
+
+    fn on_key(&mut self, key: KeyEvent, _ui: &mut UiState, _store: &Store) -> bool {
         let scroll = self.scroll.get();
         match key.code {
             KeyCode::Up => self.scroll.set(scroll.saturating_sub(1)),

@@ -990,7 +990,7 @@ Release binaries target `*-unknown-linux-gnu`: a static musl binary cannot `dlop
 ```
 flare-top [--url URL] [--interval SECONDS] [--gpu INDEX|UUID|BUSID]... [--no-gpu]
           [--color auto|truecolor|256|16|never] [--theme terminal|flare]
-          [--once [--verbose]] [--demo[=GPUS]] [--snapshot WxH [--out FILE]]
+          [--once [--verbose]] [--demo[=GPUS|gb10]] [--snapshot WxH [--out FILE]]
 ```
 
 | Flag | Meaning |
@@ -1002,7 +1002,7 @@ flare-top [--url URL] [--interval SECONDS] [--gpu INDEX|UUID|BUSID]... [--no-gpu
 | `--color` | Section 2.8. `16` uses the theme's own 16 ANSI colours; `never` is Mono. |
 | `--theme` | Section 2.8. `terminal` (default) or `flare`. |
 | `--once` | Poll every source twice, one interval apart, print one plain-text report of every figure, exit. Exit 1 if no essential source (Flare, GPU) produced a sample; with `--no-gpu`, if Flare failed. `--verbose` appends the diagnostics block. |
-| `--demo[=GPUS]` | Synthetic Flare and GPUs (default 2, at most 64; the count needs `=`; with 2 or more the last one throttles), deterministic; works with the TUI, `--once` and `--snapshot`. |
+| `--demo[=GPUS\|gb10]` | Synthetic Flare and GPUs (default 2, at most 64; the value needs `=`; with 2 or more the last one throttles), deterministic; works with the TUI, `--once` and `--snapshot`. `gb10` is one integrated GPU with unified memory (system RAM, no PCIe link), for the unified-memory card. |
 | `--snapshot WxH` | Render one frame (live or `--demo`) at that size and exit; each side 1 to 1000; conflicts with `--once`. Plain text on stdout, or `--out FILE` whose extension picks `.txt`, `.ans` (ANSI colour) or `.svg` (a small writer over the ratatui `Buffer`). |
 | `--version`, `--help` | |
 

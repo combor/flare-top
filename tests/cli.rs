@@ -11,8 +11,8 @@ use std::{
 
 use clap::error::ErrorKind;
 use flare_top::cli::{
-    ColorChoice, Config, DEFAULT_URL, FlareUrl, GpuChoice, GpuSelector, Mode, OutFile, PciBusId,
-    Size, SnapshotFormat, ThemeChoice, env,
+    ColorChoice, Config, DEFAULT_URL, Demo, FlareUrl, GpuChoice, GpuSelector, Mode, OutFile,
+    PciBusId, Size, SnapshotFormat, ThemeChoice, env,
 };
 
 fn no_env(_: &str) -> Option<OsString> {
@@ -304,11 +304,15 @@ fn once_and_verbose() {
 
 #[test]
 fn demo() {
-    assert_eq!(parse(&["--demo"]).unwrap().demo, Some(2));
-    assert_eq!(parse(&["--demo=0"]).unwrap().demo, Some(0));
-    assert_eq!(parse(&["--demo=12"]).unwrap().demo, Some(12));
-    assert_eq!(parse(&["--demo=64"]).unwrap().demo, Some(64));
+    let demo = |args: &[&str]| parse(args).unwrap().demo;
+    assert_eq!(demo(&["--demo"]), Some(Demo::Gpus(2)));
+    assert_eq!(demo(&["--demo=0"]), Some(Demo::Gpus(0)));
+    assert_eq!(demo(&["--demo=12"]), Some(Demo::Gpus(12)));
+    assert_eq!(demo(&["--demo=64"]), Some(Demo::Gpus(64)));
+    assert_eq!(demo(&["--demo=gb10"]), Some(Demo::Gb10));
+    assert_eq!(demo(&["--demo=GB10"]), Some(Demo::Gb10));
     assert!(parse(&["--demo=65"]).is_err());
+    assert!(parse(&["--demo=gb20"]).is_err());
     assert!(
         parse(&["--demo", "3"]).is_err(),
         "the count needs '=', so a stray word is an error"

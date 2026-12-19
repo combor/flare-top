@@ -346,6 +346,9 @@ fn key_hints(app: &App, room: usize) -> Line<'static> {
         hints.push(("←→", "page", 4));
     }
     hints.extend(app.panel_keys().iter().map(|h| (h.keys, h.what, 1)));
+    if app.focus_shown().is_some() {
+        hints.push(("f", "focus", 2));
+    }
     hints.extend([
         ("space", pause, 3),
         ("r", "reset", 2),
@@ -418,6 +421,7 @@ impl App {
             compact,
             width,
             stale,
+            focused: panel.is_some_and(|p| self.focus_shown() == Some(p.id())),
         }
     }
 

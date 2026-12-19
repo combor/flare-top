@@ -22,7 +22,7 @@ use ratatui::{
 };
 
 use crate::{
-    cli::{ColorChoice, Config, GpuChoice, GpuSelector, Mode, ThemeChoice},
+    cli::{ColorChoice, Config, Demo, GpuChoice, GpuSelector, Mode, ThemeChoice},
     demo,
     feature::Feature,
     flare,
@@ -218,6 +218,10 @@ impl App {
                 self.store.clear_history();
                 return true;
             }
+            KeyCode::Char('f') if self.focusable().len() > 1 => {
+                self.ui.focus = (self.ui.focus + 1) % self.focusable().len();
+                return true;
+            }
             KeyCode::Char('c') if ctrl => {
                 self.quit = true;
                 return false;
@@ -235,6 +239,7 @@ impl App {
         match page.and_then(|i| pages.get(i)) {
             Some(&page) if page != self.ui.page => {
                 self.ui.page = page;
+                self.ui.focus = 0;
                 true
             }
             _ => false,
@@ -243,13 +248,37 @@ impl App {
 
     /// Offers the key to the current page's visible panels, in order, until one handles it.
     fn panel_key(&mut self, key: KeyEvent) -> bool {
-        let page = self.ui.page;
-        let store = &self.store;
-        let ui = &mut self.ui;
-        self.panels
-            .iter_mut()
-            .filter(|p| p.place().page == page && p.visible(store))
-            .any(|p| p.on_key(key, ui))
+        let Some(index) = self.focused() else {
+            return false;
+        };
+        let (panels, ui, store) = (&mut self.panels, &mut self.ui, &self.store);
+        panels[index].on_key(key, ui, store)
+    }
+
+    /// The current page's visible panels that take keys, in page order.
+    fn focusable(&self) -> Vec<usize> {
+        (0..self.panels.len())
+            .filter(|&i| {
+                let panel = &self.panels[i];
+                panel.place().page == self.ui.page
+                    && panel.visible(&self.store)
+                    && panel.focusable(&self.store)
+            })
+            .collect()
+    }
+
+    /// The panel that has the keyboard: the first focusable one unless `f` moved on.
+    fn focused(&self) -> Option<usize> {
+        let focusable = self.focusable();
+        (!focusable.is_empty()).then(|| focusable[self.ui.focus % focusable.len()])
+    }
+
+    /// The id of the focused panel, when the page has more than one to choose from.
+    pub fn focus_shown(&self) -> Option<&'static str> {
+        if self.focusable().len() < 2 {
+            return None;
+        }
+        self.focused().map(|i| self.panels[i].id())
     }
 
     /// Moves the GPU selection `step` places through the GPUs shown (0 keeps
@@ -359,7 +388,7 @@ pub struct Parts {
 
 /// Whether `config` runs a GPU source: not with `--no-gpu` or `--demo=0`.
 fn gpus_on(config: &Config) -> bool {
-    config.gpus != GpuChoice::Off && config.demo != Some(0)
+    config.gpus != GpuChoice::Off && config.demo.is_none_or(Demo::has_gpus)
 }
 
 /// Collects every module's contribution from one explicit list.
@@ -378,7 +407,7 @@ pub fn assemble(config: &Config) -> Parts {
             GpuChoice::All | GpuChoice::Off => Vec::new(),
         };
         features.push(match config.demo {
-            Some(count) => demo::gpu_feature(count, selectors, config.interval),
+            Some(kind) => demo::gpu_feature(kind, selectors, config.interval),
             None => gpu::feature(selectors, config.interval),
         });
     }
