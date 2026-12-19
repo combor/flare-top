@@ -11,5 +11,6 @@ pub mod feature;
 pub mod flare;
 pub mod gpu;
 pub mod model;
+pub mod once;
 pub mod snapshot;
 pub mod ui;

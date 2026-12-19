@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 use crate::model::{
+    alarm::Severity,
     fmt,
     metric::{Instance, Metric},
     series::HISTORY,
@@ -18,7 +19,7 @@ use crate::model::{
 use super::{
     frame::PanelFrame,
     panel::{Cx, Panel, Place, Rows},
-    theme::{Depth, Hue, Role},
+    theme::{Depth, Hue, Role, Theme},
     widgets::plot,
 };
 
@@ -32,6 +33,8 @@ pub struct Item {
     pub value: String,
     /// Context in the label style after the value (`(2 since start)`).
     pub note: Option<String>,
+    /// Colours the value gold (notice) or red (alert); quiet keeps its style.
+    pub tone: Severity,
 }
 
 impl Item {
@@ -41,6 +44,7 @@ impl Item {
             label,
             value,
             note: None,
+            tone: Severity::Quiet,
         }
     }
 
@@ -50,7 +54,14 @@ impl Item {
             label,
             value,
             note: Some(note),
+            tone: Severity::Quiet,
         }
+    }
+
+    /// The same item with its value coloured by `tone`.
+    pub fn tone(mut self, tone: Severity) -> Item {
+        self.tone = tone;
+        self
     }
 
     fn width(&self) -> usize {
@@ -65,9 +76,44 @@ impl Item {
 /// Space between items on a line.
 const ITEM_GAP: &str = "   ";
 
+/// How a line of items looks.
+#[derive(Clone, Copy, Debug)]
+pub struct ItemStyle {
+    /// Labels and notes.
+    pub label: Style,
+    /// Quiet values.
+    pub value: Style,
+    /// Values with a notice tone.
+    pub notice: Style,
+    /// Values with an alert tone.
+    pub alert: Style,
+}
+
+impl ItemStyle {
+    /// Muted labels and bright values.
+    pub fn of(theme: &Theme) -> ItemStyle {
+        ItemStyle::with(theme, theme.role(Role::Muted), theme.role(Role::Text))
+    }
+
+    /// Labels and quiet values in `style` (a muted ledger line); tones still colour.
+    pub fn plain(theme: &Theme, style: Style) -> ItemStyle {
+        ItemStyle::with(theme, style, style)
+    }
+
+    fn with(theme: &Theme, label: Style, value: Style) -> ItemStyle {
+        ItemStyle {
+            label,
+            value,
+            notice: theme.role(Role::Notice),
+            alert: theme.role(Role::Alert),
+        }
+    }
+}
+
 /// ` LABEL value   LABEL value`, dropping whole items from the end when they
 /// do not fit in `width`.
-pub fn items_line(items: &[Item], label: Style, value: Style, width: usize) -> Line<'static> {
+pub fn items_line(items: &[Item], style: ItemStyle, width: usize) -> Line<'static> {
+    let (label, value) = (style.label, style.value);
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
     for (i, item) in items.iter().enumerate() {
@@ -84,7 +130,12 @@ pub fn items_line(items: &[Item], label: Style, value: Style, width: usize) -> L
             (false, true) => spans.push(Span::styled(item.label, label)),
             (false, false) => spans.push(Span::styled(format!("{} ", item.label), label)),
         }
-        spans.push(Span::styled(item.value.clone(), value));
+        let tone = match item.tone {
+            Severity::Quiet => value,
+            Severity::Notice => style.notice,
+            Severity::Alert => style.alert,
+        };
+        spans.push(Span::styled(item.value.clone(), tone));
         if let Some(note) = &item.note {
             spans.push(Span::styled(format!(" {note}"), label));
         }
@@ -117,6 +168,7 @@ pub struct PlotPanel {
     selected_gpu: bool,
     prefix: Option<&'static str>,
     footer: Option<Footer>,
+    alarms: &'static [&'static str],
 }
 
 /// Lines of items under a plot: what to show, and how many rows.
@@ -140,7 +192,14 @@ impl PlotPanel {
             selected_gpu: false,
             prefix: None,
             footer: None,
+            alarms: &[],
         }
+    }
+
+    /// The panel's severity is the worst of these raised alarms.
+    pub fn alarms(mut self, names: &'static [&'static str]) -> PlotPanel {
+        self.alarms = names;
+        self
     }
 
     /// Starts the title with `prefix` (`HOST CACHE`), before the series.
@@ -234,6 +293,10 @@ impl Panel for PlotPanel {
         self.place
     }
 
+    fn severity(&self, cx: &Cx<'_>) -> Severity {
+        cx.store.worst(self.alarms)
+    }
+
     fn rows(&self, _cx: &Cx<'_>) -> Rows {
         Rows::Fill(7 + self.footer.map_or(0, |f| f.rows))
     }
@@ -267,10 +330,9 @@ impl Panel for PlotPanel {
         if let Some(footer) = self.footer {
             let rows = footer.rows.min(inner.height);
             inner.height -= rows;
-            let (label, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
             let lines = (footer.lines)(cx.store);
             for (y, items) in (inner.bottom()..inner.bottom() + rows).zip(lines) {
-                let line = items_line(&items, label, value, usize::from(inner.width));
+                let line = items_line(&items, ItemStyle::of(cx.theme), usize::from(inner.width));
                 buf.set_line(inner.x, y, &line, inner.width);
             }
         }
@@ -290,8 +352,12 @@ impl Panel for PlotPanel {
             .series
             .iter()
             .map(|s| {
+                let label = match self.prefix {
+                    Some(prefix) => format!(" {prefix} {} ", s.metric.label),
+                    None => format!(" {} ", s.metric.label),
+                };
                 Line::from(vec![
-                    Span::styled(format!(" {} ", s.metric.label), muted),
+                    Span::styled(label, muted),
                     Span::styled(self.value(cx, s), text),
                 ])
             })
@@ -301,7 +367,7 @@ impl Panel for PlotPanel {
                 (footer.lines)(cx.store)
                     .iter()
                     .filter(|items| !items.is_empty())
-                    .map(|items| items_line(items, muted, text, usize::from(cx.width))),
+                    .map(|items| items_line(items, ItemStyle::of(cx.theme), usize::from(cx.width))),
             );
         }
         lines
@@ -316,6 +382,7 @@ pub struct LedgerPanel {
     place: Place,
     rows: u16,
     bright: bool,
+    alarms: &'static [&'static str],
 }
 
 impl LedgerPanel {
@@ -335,7 +402,14 @@ impl LedgerPanel {
             place,
             rows,
             bright,
+            alarms: &[],
         }
+    }
+
+    /// The panel's severity is the worst of these raised alarms.
+    pub fn alarms(mut self, names: &'static [&'static str]) -> LedgerPanel {
+        self.alarms = names;
+        self
     }
 }
 
@@ -352,6 +426,10 @@ impl Panel for LedgerPanel {
         self.place
     }
 
+    fn severity(&self, cx: &Cx<'_>) -> Severity {
+        cx.store.worst(self.alarms)
+    }
+
     fn rows(&self, _cx: &Cx<'_>) -> Rows {
         Rows::Fixed(self.rows)
     }
@@ -364,7 +442,11 @@ impl Panel for LedgerPanel {
             .into_iter()
             .filter(|items| !items.is_empty());
         for (y, items) in (area.y..area.bottom()).zip(lines) {
-            let line = items_line(&items, style, style, usize::from(area.width));
+            let line = items_line(
+                &items,
+                ItemStyle::plain(cx.theme, style),
+                usize::from(area.width),
+            );
             buf.set_line(area.x, y, &line, area.width);
         }
     }
@@ -376,7 +458,13 @@ impl Panel for LedgerPanel {
         (self.lines)(cx.store)
             .into_iter()
             .filter(|items| !items.is_empty())
-            .map(|items| items_line(&items, style, style, usize::from(cx.width)))
+            .map(|items| {
+                items_line(
+                    &items,
+                    ItemStyle::plain(cx.theme, style),
+                    usize::from(cx.width),
+                )
+            })
             .collect()
     }
 }

@@ -5,6 +5,8 @@
 //! and redraws only when something changed.
 
 pub mod draw;
+pub mod help;
+pub mod report;
 pub mod terminal;
 
 use std::{
@@ -26,7 +28,7 @@ use crate::{
     flare,
     gpu::{self, GpuInventory},
     model::{batch::SourceEvent, runner, source::Source, store::Store},
-    snapshot,
+    once, snapshot,
     ui::{
         glyphs::{self, Glyphs},
         panel::{KeyHint, Page, Panel, UiState},
@@ -86,6 +88,23 @@ pub struct App {
     quit: bool,
     /// Whether a GPU source runs (not `--no-gpu`, not `--demo=0`).
     gpus: bool,
+    /// When the pause began; samples are dropped while paused.
+    paused: Option<Instant>,
+    /// The help overlay is open.
+    help: bool,
+    /// What the help overlay and `--once --verbose` report about the setup.
+    setup: Setup,
+}
+
+/// How flare-top was set up, for the diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// The colour depth in use and why it was chosen.
+    pub depth: String,
+    /// The charset and why.
+    pub charset: String,
+    /// The Flare URL (no user or password), or the demo.
+    pub url: String,
 }
 
 impl App {
@@ -103,6 +122,7 @@ impl App {
         } else {
             config.url.authority()
         };
+        let depth = format!("{:?}", theme.depth());
         App {
             store,
             panels,
@@ -116,6 +136,42 @@ impl App {
             worker_panic: None,
             quit: false,
             gpus: gpus_on(config),
+            paused: None,
+            help: false,
+            setup: Setup {
+                depth,
+                charset: "Unicode".to_owned(),
+                url: if config.demo.is_some() {
+                    "demo (synthetic data, no server)".to_owned()
+                } else {
+                    config.url.to_string()
+                },
+            },
+        }
+    }
+
+    /// Records how the colour depth and charset were chosen, for the diagnostics.
+    pub fn set_setup(&mut self, depth: String, charset: String) {
+        self.setup.depth = depth;
+        self.setup.charset = charset;
+    }
+
+    /// Whether samples are being dropped.
+    pub fn paused(&self) -> bool {
+        self.paused.is_some()
+    }
+
+    /// Whether the help overlay is open.
+    pub fn help_open(&self) -> bool {
+        self.help
+    }
+
+    /// Pauses, or resumes at `now`: the store leaves a gap and restarts its
+    /// rate baselines, and staleness counts from `now`.
+    pub fn toggle_pause(&mut self, now: Instant) {
+        match self.paused.take() {
+            Some(_) => self.store.resume(now),
+            None => self.paused = Some(now),
         }
     }
 
@@ -127,6 +183,7 @@ impl App {
                 false
             }
             Msg::Resize(..) => true,
+            Msg::Source(_) if self.paused.is_some() => false,
             Msg::Source(event) => {
                 self.store.ingest(event);
                 self.select_gpu(0);
@@ -141,9 +198,25 @@ impl App {
         let pages = self.pages();
         let current = pages.iter().position(|p| *p == self.ui.page).unwrap_or(0);
         let page = match key.code {
+            KeyCode::Esc if self.help => {
+                self.help = false;
+                return true;
+            }
             KeyCode::Char('q') | KeyCode::Esc => {
                 self.quit = true;
                 return false;
+            }
+            KeyCode::Char('?') => {
+                self.help = !self.help;
+                return true;
+            }
+            KeyCode::Char(' ') => {
+                self.toggle_pause(Instant::now());
+                return true;
+            }
+            KeyCode::Char('r') => {
+                self.store.clear_history();
+                return true;
             }
             KeyCode::Char('c') if ctrl => {
                 self.quit = true;
@@ -234,9 +307,12 @@ impl App {
         self.quit
     }
 
-    /// Moves the store's clock to `now`: staleness and the badge timer.
+    /// Moves the store's clock to `now` (not while paused): staleness and the badge timer.
     pub fn advance(&mut self, now: Instant) {
-        self.store.advance(now);
+        // Paused: the store's clock stands still with its data.
+        if self.paused.is_none() {
+            self.store.advance(now);
+        }
     }
 
     /// The store.
@@ -325,17 +401,17 @@ pub fn assemble(config: &Config) -> Parts {
 /// Runs flare-top; the exit code follows docs/design.md section 7.1.
 pub fn run(config: &Config) -> ExitCode {
     match &config.mode {
-        Mode::Once { .. } => return fail("--once is not built yet"),
+        Mode::Once { verbose } => return once::run(config, *verbose),
         Mode::Snapshot { size, out } => return snapshot::run(config, *size, out.as_ref()),
         Mode::Monitor => {}
     }
     let env = |key: &str| std::env::var(key).ok();
-    if let Err(why) = check_terminal(&env) {
-        return fail(&format!(
-            "{why}; the full-screen view needs a terminal, and the plain-text report (--once) is not built yet"
-        ));
+    // Without a terminal (a pipe, a cron job, TERM=dumb) print the report instead;
+    // no terminal state is touched.
+    if check_terminal(&env).is_err() {
+        return once::run(config, false);
     }
-    let (depth, _why) = detect_depth(forced_depth(config.color), &env);
+    let (depth, _) = detect_depth(forced_depth(config.color), &env);
     // Colour decisions are made here, not by crossterm: under NO_COLOR it would
     // otherwise emit resets that cancel bold and reverse.
     ratatui::crossterm::style::force_color_output(true);
@@ -348,7 +424,7 @@ pub fn run(config: &Config) -> ExitCode {
     }
     let theme = Theme::resolve(&FLARE, depth, look(config.theme));
     let mut app = App::new(config, theme, local_time, parts.store, parts.panels);
-    app.set_glyphs(Glyphs::new(glyphs::detect_charset(&env).0));
+    describe_setup(&mut app, config, &env);
     match monitor(&mut app, parts.sources, config.interval) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => fail(&format!("terminal error: {err}")),
@@ -362,6 +438,41 @@ pub fn run(config: &Config) -> ExitCode {
 fn fail(message: &str) -> ExitCode {
     eprintln!("flare-top: {message}");
     ExitCode::FAILURE
+}
+
+/// Every source sampled for a one-shot view (`--once`, `--snapshot`): the
+/// demo with two minutes of history, or each live source polled twice, one
+/// interval apart, so rates exist.
+pub fn sample(config: &Config) -> Parts {
+    let mut parts = assemble(config);
+    if config.demo.is_some() {
+        let end = Instant::now() + Duration::from_secs(u64::from(DEMO_HISTORY));
+        demo::backfill(&mut parts.sources, &mut parts.store, end, DEMO_HISTORY);
+        parts.store.advance(end);
+    } else {
+        for round in 0..2 {
+            if round > 0 {
+                std::thread::sleep(config.interval);
+            }
+            for source in &mut parts.sources {
+                parts.store.ingest(runner::poll_once(source.as_mut()));
+            }
+        }
+        parts.store.advance(Instant::now());
+    }
+    parts
+}
+
+/// Detects the glyph set and records, for the diagnostics, which colour depth
+/// and charset the terminal gets and why.
+pub fn describe_setup(app: &mut App, config: &Config, env: &dyn Fn(&str) -> Option<String>) {
+    let (depth, why) = detect_depth(forced_depth(config.color), env);
+    let (charset, charset_why) = glyphs::detect_charset(env);
+    app.set_glyphs(Glyphs::new(charset));
+    app.set_setup(
+        format!("{depth:?} ({why})"),
+        format!("{charset:?} ({charset_why})"),
+    );
 }
 
 fn check_terminal(env: &dyn Fn(&str) -> Option<String>) -> Result<(), &'static str> {

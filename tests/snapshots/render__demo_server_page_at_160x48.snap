@@ -1,10 +1,10 @@
 ---
 source: tests/render.rs
-assertion_line: 749
+assertion_line: 752
 expression: "snapshot::to_text(&render(&server_page(&[\"--demo\"]), 160, 48))"
 ---
  flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo                                             flare ● 12.0 ms · nvml ● 1.00 ms · every 1.0 s   14:05
- ← →  Overview   GPU   Server
+ ← →  Overview ▲   GPU ▲   Server ▲
 ╭ REQUESTS ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ SLOTS ████░░░░░░░░░░░░ 2 / 8 active   QUEUED 0   PARKED 0 (0 swapped)   RETIRING 0   HTTP 2 / 64 in flight                                                   │
 │ ADMITTED 1380   COMPLETE 1369   GENERATED 6.78k tok last minute   1ST RESP 391 ms (median of 40)                                                             │
@@ -50,4 +50,4 @@ expression: "snapshot::to_text(&render(&server_page(&[\"--demo\"]), 160, 48))"
 │                                                                                                                                                              │
 │ RSS 12.4 GiB   OPEN FILES 312                                                                                                                                │
 ╰ −120s ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── now ╯
- ←→ page   q quit
+ ←→ page   space pause   r reset   ? help   q quit

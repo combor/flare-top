@@ -2,6 +2,7 @@
 //! figures, the Overview ledger and plots, the Server page, and the header
 //! status.
 
+pub mod alarms;
 pub mod derived;
 pub mod fetch;
 pub mod ledger;
@@ -38,7 +39,7 @@ pub fn feature_with(source: Box<dyn Source>) -> Feature {
     Feature {
         sources: vec![source],
         derived: derived::derived(),
-        alarms: Vec::new(),
+        alarms: alarms::alarms(),
         panels: panels::panels()
             .into_iter()
             .chain(server::panels())

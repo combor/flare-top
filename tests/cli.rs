@@ -526,3 +526,62 @@ fn an_unwritable_snapshot_file_exits_1() {
         text(&out.stderr)
     );
 }
+
+#[test]
+fn once_prints_every_page_of_the_demo() {
+    let out = run(&["--demo", "--once"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = text(&out.stdout);
+    for expected in [
+        "flare-top  RUNNING  up ",
+        "sources: flare ok 12.0 ms · gpu ok 1.00 ms",
+        "\nOVERVIEW\n",
+        "\nGPU\n",
+        "\nSERVER\n",
+        "WEIGHTS 124 GB/s (estimate)",
+        "FIRST TOKEN p50 ",
+    ] {
+        assert!(report.contains(expected), "missing {expected:?}\n{report}");
+    }
+    assert!(!report.contains('\x1b'), "no escapes");
+    assert!(!report.contains('≈'), "estimates are spelled out");
+    assert!(!report.contains("DIAGNOSTICS"));
+    let verbose = text(&run(&["--demo", "--once", "--verbose"], &[]).stdout);
+    assert!(verbose.contains("\nDIAGNOSTICS\n  colour    "), "{verbose}");
+}
+
+#[test]
+fn once_exits_1_when_no_essential_source_answered() {
+    // Port 9 (discard) refuses at once on a machine that does not run it.
+    let out = run(
+        &[
+            "--once",
+            "--no-gpu",
+            "--interval",
+            "0.2",
+            "--url",
+            "127.0.0.1:9",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let report = text(&out.stdout);
+    assert!(
+        report.contains("cannot reach http://127.0.0.1:9/metrics"),
+        "{report}"
+    );
+}
+
+#[test]
+fn without_a_terminal_the_report_is_printed() {
+    // The test harness pipes stdout, so there is no terminal.
+    let out = run(&["--demo=1"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = text(&out.stdout);
+    assert!(report.starts_with("flare-top  RUNNING"), "{report}");
+    assert!(report.contains("\nOVERVIEW\n"), "{report}");
+    assert!(
+        !report.contains("\x1b[?1049h"),
+        "the screen was never taken over"
+    );
+}

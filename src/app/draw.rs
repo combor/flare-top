@@ -14,10 +14,10 @@ use ratatui::{
 use crate::{
     flare::{self, Badge, prom::ScanStats},
     gpu,
-    model::{fmt, source::SourceError, store::Health},
+    model::{alarm::Severity, fmt, source::SourceError, store::Health},
     ui::{
         layout::{Request, plan},
-        panel::{Cx, Panel},
+        panel::{Cx, Page, Panel},
         theme::{Role, Theme},
     },
 };
@@ -57,6 +57,9 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         };
         body(app, body_area, buf);
     }
+    if app.help_open() {
+        super::help::render(app, area, buf);
+    }
 }
 
 fn row(area: Rect, n: u16) -> Rect {
@@ -92,9 +95,22 @@ fn header(app: &App, area: Rect, buf: &mut Buffer) -> bool {
             theme.role(Role::Notice),
         ));
     }
+    if app.paused() {
+        left.push(Span::raw("  "));
+        left.push(Span::styled(" PAUSED ", theme.badge(Role::Notice)));
+    }
     if status.restarted {
         left.push(Span::raw("  "));
         left.push(Span::styled("↻ restarted", theme.role(Role::Notice)));
+    }
+    let alerts = app.alerts();
+    if alerts > 0 {
+        let noun = if alerts == 1 { "alert" } else { "alerts" };
+        left.push(Span::raw("  "));
+        left.push(Span::styled(
+            format!("{} {alerts} {noun}", app.glyphs.fail),
+            theme.role(Role::Alert),
+        ));
     }
     if let Some(up) = status.uptime {
         left.push(Span::raw("    "));
@@ -202,7 +218,12 @@ fn tabs(app: &App, area: Rect, buf: &mut Buffer) {
         Span::raw(" "),
     ];
     for page in app.pages() {
-        let label = format!(" {} ", page.title);
+        let marker = match app.page_severity(page) {
+            Severity::Quiet => "",
+            Severity::Notice => " ▲",
+            Severity::Alert => " ✕",
+        };
+        let label = format!(" {}{marker} ", page.title);
         if page == app.ui.page {
             spans.push(Span::styled(label, theme.badge(Role::Accent)));
         } else {
@@ -228,17 +249,12 @@ fn body(app: &App, area: Rect, buf: &mut Buffer) {
         .filter(|p| p.place().page == page && p.visible(&app.store))
         .collect();
     let compact = area.width < COMPACT_WIDTH || area.height < COMPACT_HEIGHT;
-    let cx = Cx {
-        store: &app.store,
-        theme: &app.theme,
-        glyphs: &app.glyphs,
-        ui: &app.ui,
-        compact,
-        width: area.width,
-        stale: None,
-    };
+    let cx = app.cx(None, compact, area.width);
     if panels.is_empty() {
-        let line = Line::styled("waiting for first sample…", app.theme.role(Role::Muted));
+        let line = match flare::status(&app.store, app.interval).error {
+            Some(error) => Line::styled(format!("{error}"), app.theme.role(Role::Notice)),
+            None => Line::styled("waiting for first sample…", app.theme.role(Role::Muted)),
+        };
         let x = area.width.saturating_sub(line_width(&line)) / 2;
         put(buf, row(area, area.height / 2), x, &line);
         return;
@@ -267,7 +283,12 @@ fn body(app: &App, area: Rect, buf: &mut Buffer) {
         })
         .collect();
     for (index, rect) in plan(&requests, area, false) {
-        panels[index].render(&cx, rect, buf);
+        let panel = panels[index];
+        let cx = app.cx(Some(panel), false, area.width);
+        panel.render(&cx, rect, buf);
+        if cx.stale.is_some() {
+            buf.set_style(rect, app.theme.role(Role::Muted));
+        }
     }
 }
 
@@ -277,20 +298,6 @@ fn body(app: &App, area: Rect, buf: &mut Buffer) {
 fn hint_bar(app: &App, area: Rect, buf: &mut Buffer, show_interval: bool) {
     let theme = &app.theme;
     let muted = theme.role(Role::Muted);
-    let key = theme.role(Role::Text);
-    let mut left = vec![Span::raw(" ")];
-    if app.pages().len() > 1 {
-        left.extend([Span::styled("←→", key), Span::styled(" page   ", muted)]);
-    }
-    for hint in app.panel_keys() {
-        left.extend([
-            Span::styled(hint.keys, key),
-            Span::styled(format!(" {}   ", hint.what), muted),
-        ]);
-    }
-    left.extend([Span::styled("q", key), Span::styled(" quit", muted)]);
-    let left = Line::from(left);
-    put(buf, area, 0, &left);
     let status = flare::status(&app.store, app.interval);
     let skipped = app.store.fact::<ScanStats>().map_or(0, |s| s.malformed);
     let right = if let Some(panic) = &app.worker_panic {
@@ -315,6 +322,9 @@ fn hint_bar(app: &App, area: Rect, buf: &mut Buffer, show_interval: bool) {
     } else {
         None
     };
+    let room = usize::from(area.width).saturating_sub(right.as_ref().map_or(0, |r| r.width() + 2));
+    let left = key_hints(app, room);
+    put(buf, area, 0, &left);
     if let Some(right) = right {
         let x = area
             .width
@@ -322,6 +332,51 @@ fn hint_bar(app: &App, area: Rect, buf: &mut Buffer, show_interval: bool) {
             .max(line_width(&left) + 2);
         put(buf, area, x, &right);
     }
+}
+
+/// ` ←→ page   [ ] gpu   space pause   r reset   ? help   q quit`, within
+/// `room` columns: the least needed hints give way first; `? help` (which
+/// lists every key) and `q quit` stay.
+fn key_hints(app: &App, room: usize) -> Line<'static> {
+    let (key, muted) = (app.theme.role(Role::Text), app.theme.role(Role::Muted));
+    let pause = if app.paused() { "resume" } else { "pause" };
+    // (keys, what, priority): higher priorities stay longer.
+    let mut hints: Vec<(&'static str, &'static str, u8)> = Vec::new();
+    if app.pages().len() > 1 {
+        hints.push(("←→", "page", 4));
+    }
+    hints.extend(app.panel_keys().iter().map(|h| (h.keys, h.what, 1)));
+    hints.extend([
+        ("space", pause, 3),
+        ("r", "reset", 2),
+        ("?", "help", 9),
+        ("q", "quit", 9),
+    ]);
+    let width = |hints: &[(&str, &str, u8)]| -> usize {
+        1 + hints
+            .iter()
+            .map(|(k, w, _)| Line::raw(*k).width() + 1 + w.len())
+            .sum::<usize>()
+            + 3 * hints.len().saturating_sub(1)
+    };
+    while width(&hints) > room {
+        let lowest = hints.iter().map(|h| h.2).min().unwrap_or(9);
+        if lowest >= 9 {
+            break;
+        }
+        if let Some(at) = hints.iter().rposition(|h| h.2 == lowest) {
+            hints.remove(at);
+        }
+    }
+    let mut spans = vec![Span::raw(" ")];
+    for (i, (keys, what, _)) in hints.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(Span::styled(*keys, key));
+        spans.push(Span::styled(format!(" {what}"), muted));
+    }
+    Line::from(spans)
 }
 
 /// Draws `line` at `x` within `area`, clipped to the area.
@@ -337,4 +392,68 @@ fn line_width(line: &Line<'_>) -> u16 {
 
 fn text_width(text: &str) -> usize {
     Line::raw(text).width()
+}
+
+/// After this long without a sample a panel is stale: dimmed and labelled.
+fn stale_after(app: &App) -> Duration {
+    (app.interval * 3).max(Duration::from_secs(3))
+}
+
+impl App {
+    /// What `panel` draws with: its stale age, if its data stopped coming.
+    pub(super) fn cx(&self, panel: Option<&dyn Panel>, compact: bool, width: u16) -> Cx<'_> {
+        let stale = panel.and_then(|p| {
+            let threshold = stale_after(self);
+            p.needs()
+                .iter()
+                .filter_map(|m| self.store.age(m))
+                .max()
+                .filter(|age| *age > threshold)
+        });
+        Cx {
+            store: &self.store,
+            theme: &self.theme,
+            glyphs: &self.glyphs,
+            ui: &self.ui,
+            compact,
+            width,
+            stale,
+        }
+    }
+
+    /// A visible panel's severity: its own, and at least a notice when stale.
+    fn panel_severity(&self, panel: &dyn Panel) -> Severity {
+        let cx = self.cx(Some(panel), false, 0);
+        let stale = if cx.stale.is_some() {
+            Severity::Notice
+        } else {
+            Severity::Quiet
+        };
+        panel.severity(&cx).max(stale)
+    }
+
+    /// The worst severity among a page's visible panels, for its tab.
+    pub fn page_severity(&self, page: Page) -> Severity {
+        self.panels
+            .iter()
+            .filter(|p| p.place().page == page && p.visible(&self.store))
+            .map(|p| self.panel_severity(p.as_ref()))
+            .max()
+            .unwrap_or(Severity::Quiet)
+    }
+
+    /// How many visible panels, on any page, are at alert.
+    pub fn alerts(&self) -> usize {
+        self.panels
+            .iter()
+            .filter(|p| p.visible(&self.store))
+            .filter(|p| self.panel_severity(p.as_ref()) == Severity::Alert)
+            .count()
+    }
+}
+
+/// Flare's header state, for the plain-text report: this file is the one
+/// place that reads it.
+pub(super) fn flare_status(app: &App) -> flare::Status {
+    flare::status(&app.store, app.interval)
 }

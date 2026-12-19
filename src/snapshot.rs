@@ -5,8 +5,6 @@ use std::{
     fmt::Write as _,
     io::{self, Write},
     process::ExitCode,
-    thread,
-    time::{Duration, Instant},
 };
 
 use ratatui::{
@@ -18,30 +16,13 @@ use ratatui::{
 use crate::{
     app::{self, App, draw},
     cli::{Config, OutFile, Size, SnapshotFormat},
-    demo,
-    model::runner::poll_once,
     ui::theme::{Depth, FLARE, Theme},
 };
 
 /// Renders one frame of live data (polled twice, one interval apart, so rates
 /// exist) or of the demo (with two minutes of history) and writes it.
 pub fn run(config: &Config, size: Size, out: Option<&OutFile>) -> ExitCode {
-    let mut parts = app::assemble(config);
-    if config.demo.is_some() {
-        let end = Instant::now() + Duration::from_secs(121);
-        demo::backfill(&mut parts.sources, &mut parts.store, end, 121);
-        parts.store.advance(end);
-    } else {
-        for round in 0..2 {
-            if round > 0 {
-                thread::sleep(config.interval);
-            }
-            for source in &mut parts.sources {
-                parts.store.ingest(poll_once(source.as_mut()));
-            }
-        }
-        parts.store.advance(Instant::now());
-    }
+    let parts = app::sample(config);
     let format = out.map_or(SnapshotFormat::Text, |o| o.format);
     let depth = match format {
         SnapshotFormat::Text => Depth::Mono,

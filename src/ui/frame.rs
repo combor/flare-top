@@ -1,5 +1,6 @@
 //! `PanelFrame`: the chrome every panel shares. A rounded muted border, the
-//! title with its live value top left, a label top right, and `−120s … now`
+//! title with its live value top left, a label top right (or `stale 7s` when
+//! the data stopped coming), and `−120s … now`
 //! on the bottom border for plots.
 
 use ratatui::{
@@ -47,7 +48,11 @@ impl<'a> PanelFrame<'a> {
             .border_type(BorderType::Rounded)
             .border_style(muted)
             .title_top(self.title.left_aligned());
-        if let Some(label) = self.top_right {
+        // Stale data says so where the peak would be.
+        if let Some(age) = cx.stale {
+            let label = Line::styled(format!(" stale {}s ", age.as_secs()), muted);
+            block = block.title_top(label.right_aligned());
+        } else if let Some(label) = self.top_right {
             block = block.title_top(label.right_aligned());
         }
         if self.time_axis {

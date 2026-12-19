@@ -18,7 +18,7 @@ use std::{
 };
 
 use super::{
-    alarm::Alarm,
+    alarm::{Alarm, Severity},
     batch::{Histogram, Parts, Reading, SourceEvent},
     derived::{Derived, Window},
     metric::{Agg, Instance, Kind, Metric},
@@ -107,6 +107,8 @@ pub struct Store {
     now: Option<Instant>,
     entries: HashMap<(&'static str, Instance), Entry>,
     hists: HashMap<&'static str, Hist>,
+    /// The source each metric id comes from.
+    owners: HashMap<&'static str, &'static str>,
     seen: HashSet<&'static str>,
     facts: HashMap<TypeId, Box<dyn Any + Send>>,
     sources: HashMap<&'static str, SourceState>,
@@ -126,6 +128,7 @@ impl Store {
             now: None,
             entries: HashMap::new(),
             hists: HashMap::new(),
+            owners: HashMap::new(),
             seen: HashSet::new(),
             facts: HashMap::new(),
             sources: HashMap::new(),
@@ -202,7 +205,7 @@ impl Store {
             self.facts.insert(type_id, fact);
         }
         self.update_derived(source, seq, at, &ids);
-        self.update_alarms();
+        self.update_alarms(Some(&ids));
     }
 
     /// Moves the store's clock; figures from sources silent longer than the
@@ -219,7 +222,7 @@ impl Store {
         for source in quiet {
             self.gap_source(source, now);
         }
-        self.update_alarms();
+        self.update_alarms(None);
     }
 
     /// The store's clock: the latest event or `advance`, or the wall clock
@@ -333,11 +336,50 @@ impl Store {
         self.sources.get(source).and_then(|s| s.restarted)
     }
 
-    /// Time since the metric's source last answered.
+    /// Time since the source of `metric` (any instance, histograms and derived
+    /// figures included) last answered.
     pub fn age(&self, metric: &Metric) -> Option<Duration> {
-        let entry = self.entries.get(&(metric.id, Instance::Whole))?;
-        let last_ok = self.sources.get(entry.source)?.last_ok?;
+        let source = self.owners.get(metric.id)?;
+        let last_ok = self.sources.get(source)?.last_ok?;
         Some(self.now?.saturating_duration_since(last_ok))
+    }
+
+    /// The worst level among the raised alarms named in `names`, for any instance.
+    pub fn worst(&self, names: &[&str]) -> Severity {
+        self.worst_where(names, |_| true)
+    }
+
+    /// `worst` for one instance.
+    pub fn worst_at(&self, names: &[&str], instance: &Instance) -> Severity {
+        self.worst_where(names, |i| i == instance)
+    }
+
+    fn worst_where(&self, names: &[&str], keep: impl Fn(&Instance) -> bool) -> Severity {
+        self.alarm_state
+            .iter()
+            .filter(|((name, instance), state)| {
+                state.active && names.contains(name) && keep(instance)
+            })
+            .filter_map(|((name, _), _)| self.alarms.iter().find(|a| a.name == *name))
+            .map(|alarm| alarm.level)
+            .max()
+            .unwrap_or(Severity::Quiet)
+    }
+
+    /// Ends a pause at `at`: every series gets a gap, rate baselines start
+    /// again, and staleness counts from `at` (samples that arrived during the
+    /// pause were dropped, not missed).
+    pub fn resume(&mut self, at: Instant) {
+        self.now = Some(self.now.map_or(at, |n| n.max(at)));
+        let names: Vec<&'static str> = self.sources.keys().copied().collect();
+        for source in names {
+            self.reset_source(source, at);
+            if let Some(state) = self.sources.get_mut(source)
+                && state.last_ok.is_some()
+            {
+                state.last_ok = Some(at);
+            }
+        }
     }
 
     /// Drops all history (`r`); rates keep their baselines.
@@ -408,6 +450,7 @@ impl Store {
     fn apply(&mut self, source: &'static str, seq: u64, at: Instant, reading: &Reading) {
         let metric = reading.metric;
         self.seen.insert(metric.id);
+        self.owners.insert(metric.id, source);
         let window = self.window.mul_f64(WINDOW_SLACK);
         let keep = self.recent;
         let entry = self
@@ -467,6 +510,7 @@ impl Store {
             counts,
         } = histogram;
         self.seen.insert(metric.id);
+        self.owners.insert(metric.id, source);
         let keep = self.recent;
         let hist = self.hists.entry(metric.id).or_insert_with(|| Hist {
             source,
@@ -525,32 +569,43 @@ impl Store {
         }
     }
 
-    fn update_alarms(&mut self) {
+    /// Evaluates the alarms. After a poll (`carried` holds the metrics it
+    /// carried) an alarm over one of them counts a sample towards raising; a
+    /// clock tick (`None`) only lets raised alarms clear once their hold is over.
+    fn update_alarms(&mut self, carried: Option<&HashSet<&'static str>>) {
         let Some(now) = self.now else {
             return;
         };
         let mut hits = Vec::new();
         for (index, alarm) in self.alarms.iter().enumerate() {
+            let sample = carried.is_some_and(|ids| ids.contains(alarm.over.id));
+            if carried.is_some() && !sample {
+                continue;
+            }
             let mut instances: Vec<Instance> = self.instances(alarm.over).cloned().collect();
             if instances.is_empty() {
                 instances.push(Instance::Whole);
             }
             for instance in instances {
                 let hit = (alarm.test)(self, &instance);
-                hits.push((index, instance, hit));
+                hits.push((index, instance, hit, sample));
             }
         }
-        for (index, instance, hit) in hits {
+        for (index, instance, hit, sample) in hits {
             let alarm = &self.alarms[index];
             let state = self.alarm_state.entry((alarm.name, instance)).or_default();
             if hit {
-                state.streak = state.streak.saturating_add(1);
                 state.last_true = Some(now);
-                if state.streak >= alarm.raise_after {
-                    state.active = true;
+                if sample {
+                    state.streak = state.streak.saturating_add(1);
+                    if state.streak >= alarm.raise_after {
+                        state.active = true;
+                    }
                 }
             } else {
-                state.streak = 0;
+                if sample {
+                    state.streak = 0;
+                }
                 if state.active
                     && state
                         .last_true
@@ -953,5 +1008,47 @@ mod tests {
         assert_eq!(last, Some(2.0), "and plotted, not a gap");
         store.advance(Instant::now());
         assert_eq!(store.latest(&BOTH), None, "stale once the clock catches up");
+    }
+
+    #[test]
+    fn alarms_count_samples_not_clock_ticks() {
+        let alarm = Alarm {
+            name: "level high",
+            level: Severity::Alert,
+            over: &LEVEL,
+            raise_after: 2,
+            hold: secs(5),
+            test: |store, _| store.latest(&LEVEL).is_some_and(|v| v > 10.0),
+        };
+        let t0 = Instant::now();
+        let mut store = Store::new(secs(1), Vec::new(), vec![alarm]);
+        store.ingest(ok(t0, 1, &[(&LEVEL, 20.0)]));
+        for ms in 1..30 {
+            store.advance(t0 + Duration::from_millis(ms * 33));
+        }
+        assert!(
+            !store.active("level high", &Instance::Whole),
+            "redraws are not samples"
+        );
+        store.ingest(ok(t0 + secs(1), 1, &[(&LEVEL, 20.0)]));
+        assert_eq!(store.worst(&["level high"]), Severity::Alert);
+        assert_eq!(store.worst(&["something else"]), Severity::Quiet);
+        // The source goes quiet: the figure expires, and a tick clears the alarm after its hold.
+        store.advance(t0 + secs(20));
+        assert!(!store.active("level high", &Instance::Whole));
+    }
+
+    #[test]
+    fn resuming_leaves_a_gap_and_counts_staleness_from_then() {
+        let mut store = store();
+        let t0 = Instant::now();
+        store.ingest(ok(t0, 1, &[(&TOKENS, 0.0)]));
+        store.ingest(ok(t0 + secs(1), 1, &[(&TOKENS, 10.0)]));
+        store.resume(t0 + secs(30));
+        assert_eq!(store.age(&TOKENS), Some(Duration::ZERO));
+        let last = store.series(&TOKENS).and_then(|s| s.last()).map(|(_, v)| v);
+        assert!(last.is_some_and(f64::is_nan), "a gap where the pause was");
+        store.ingest(ok(t0 + secs(31), 1, &[(&TOKENS, 400.0)]));
+        assert_eq!(store.latest(&TOKENS), None, "no rate across the pause");
     }
 }

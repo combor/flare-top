@@ -10,10 +10,10 @@ expression: "snapshot::to_svg(&render(&demo_app(Depth::TrueColor, Look::Terminal
 <text x="210.0" y="13.5" fill="#7E92A6" xml:space="preserve">up 02:29:01</text>
 <text x="336.0" y="13.5" fill="#7E92A6" xml:space="preserve">demo-model-8b · demo</text>
 <text x="0.0" y="31.5" fill="#7E92A6" xml:space="preserve"> ← →</text>
-<rect x="42.0" y="18.0" width="84.0" height="18.0" fill="#54D6DF"/>
-<text x="42.0" y="31.5" fill="#0D121C" font-weight="bold" xml:space="preserve"> Overview </text>
-<text x="134.4" y="31.5" fill="#7E92A6" xml:space="preserve"> GPU </text>
-<text x="184.8" y="31.5" fill="#7E92A6" xml:space="preserve"> Server </text>
+<rect x="42.0" y="18.0" width="100.8" height="18.0" fill="#54D6DF"/>
+<text x="42.0" y="31.5" fill="#0D121C" font-weight="bold" xml:space="preserve"> Overview ▲ </text>
+<text x="151.2" y="31.5" fill="#7E92A6" xml:space="preserve"> GPU ▲ </text>
+<text x="218.4" y="31.5" fill="#7E92A6" xml:space="preserve"> Server ▲ </text>
 <text x="0.0" y="49.5" fill="#7E92A6" xml:space="preserve">╭ </text>
 <text x="16.8" y="49.5" fill="#7E92A6" font-weight="bold" xml:space="preserve">PREFILL  65.0 tok/s</text>
 <text x="176.4" y="49.5" fill="#7E92A6" xml:space="preserve"> ───── peak 16.0k ╮╭ </text>
@@ -144,8 +144,14 @@ expression: "snapshot::to_svg(&render(&demo_app(Depth::TrueColor, Look::Terminal
 <text x="319.2" y="409.5" fill="#7E92A6" xml:space="preserve">REUSED 2051690</text>
 <text x="462.0" y="409.5" fill="#7E92A6" xml:space="preserve">WEIGHTS ≈124 GB/s</text>
 <text x="0.0" y="427.5" fill="#DDE8F2" xml:space="preserve"> ←→</text>
-<text x="25.2" y="427.5" fill="#7E92A6" xml:space="preserve"> page   </text>
-<text x="92.4" y="427.5" fill="#DDE8F2" xml:space="preserve">q</text>
-<text x="100.8" y="427.5" fill="#7E92A6" xml:space="preserve"> quit</text>
+<text x="25.2" y="427.5" fill="#7E92A6" xml:space="preserve"> page</text>
+<text x="67.2" y="427.5" fill="#DDE8F2" xml:space="preserve">   space</text>
+<text x="134.4" y="427.5" fill="#7E92A6" xml:space="preserve"> pause</text>
+<text x="184.8" y="427.5" fill="#DDE8F2" xml:space="preserve">   r</text>
+<text x="218.4" y="427.5" fill="#7E92A6" xml:space="preserve"> reset</text>
+<text x="268.8" y="427.5" fill="#DDE8F2" xml:space="preserve">   ?</text>
+<text x="302.4" y="427.5" fill="#7E92A6" xml:space="preserve"> help</text>
+<text x="344.4" y="427.5" fill="#DDE8F2" xml:space="preserve">   q</text>
+<text x="378.0" y="427.5" fill="#7E92A6" xml:space="preserve"> quit</text>
 <text x="571.2" y="427.5" fill="#7E92A6" xml:space="preserve">every 1.0 s</text>
 </svg>

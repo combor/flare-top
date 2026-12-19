@@ -4,7 +4,7 @@ assertion_line: 137
 expression: "snapshot::to_text(&render(&demo_app(Depth::Mono, Look::Terminal), 80, 24))"
 ---
  flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo
- ← →  Overview   GPU   Server
+ ← →  Overview ▲   GPU ▲   Server ▲
 ╭ PREFILL  65.0 tok/s ───── peak 16.0k ╮╭ GENERATION  112 tok/s ───── peak 150 ╮
 │         ⢀        ⢀        ⢀         ⡀││              ⣀        ⣀              │
 │⡆        ⣿        ⣿        ⣿        ⢸⡇││⡠⠤⡰⠉⠒⠉⠣⠔⢄⢀⢄⡠⠒⠊⠈⠒⠒⢆⡠⢄⡔⠒⠜ ⠑⠙⢄⡠⡀⡠⠤⠎⠉⠊⠉⠢⠢⡄│
@@ -26,4 +26,4 @@ expression: "snapshot::to_text(&render(&demo_app(Depth::Mono, Look::Terminal), 8
 ╰──────────────────────────────────────────────────────────────────────────────╯
  ACTIVE 2   QUEUED 0   FREE SLOTS 6   COMPLETE 1369   FAILED 2   1ST RESP 391 ms
  PREFILL 2816700   GENERATED 335757   REUSED 2051690   WEIGHTS ≈124 GB/s
- ←→ page   q quit                                                   every 1.0 s
+ ←→ page   space pause   r reset   ? help   q quit                  every 1.0 s

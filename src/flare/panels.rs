@@ -8,9 +8,12 @@ use crate::ui::{
 };
 
 use super::{
-    ledger,
+    alarms, ledger,
     metrics::{ACCEPTANCE, DEPTH, GENERATED_TOKENS, PREFILL_TOKENS, SPECULATIVE_ROUNDS},
 };
+
+/// The alarms of the cache ledger lines.
+const CACHE_ALARMS: &[&str] = &[alarms::KV_HIGH, alarms::HOST_CACHE_FAILED];
 
 /// The Overview: PREFILL, GENERATION, VERIFY, ACCEPTANCE/DEPTH, then the
 /// ledger lines. The GPU band sits between them at order 50.
@@ -40,14 +43,17 @@ pub fn panels() -> Vec<Box<dyn Panel>> {
             ],
             Place::half(Page::OVERVIEW, 40, 5),
         )),
-        Box::new(LedgerPanel::new(
-            "flare.ledger.requests",
-            ledger::requests,
-            ledger::REQUESTS_NEEDS,
-            Place::full(Page::OVERVIEW, 60, 9),
-            1,
-            true,
-        )),
+        Box::new(
+            LedgerPanel::new(
+                "flare.ledger.requests",
+                ledger::requests,
+                ledger::REQUESTS_NEEDS,
+                Place::full(Page::OVERVIEW, 60, 9),
+                1,
+                true,
+            )
+            .alarms(alarms::REQUEST_ALARMS),
+        ),
         Box::new(LedgerPanel::new(
             "flare.ledger.totals",
             ledger::totals,
@@ -56,13 +62,16 @@ pub fn panels() -> Vec<Box<dyn Panel>> {
             1,
             false,
         )),
-        Box::new(LedgerPanel::new(
-            "flare.ledger.caches",
-            ledger::caches,
-            ledger::CACHES_NEEDS,
-            Place::full(Page::OVERVIEW, 80, 3),
-            2,
-            false,
-        )),
+        Box::new(
+            LedgerPanel::new(
+                "flare.ledger.caches",
+                ledger::caches,
+                ledger::CACHES_NEEDS,
+                Place::full(Page::OVERVIEW, 80, 3),
+                2,
+                false,
+            )
+            .alarms(CACHE_ALARMS),
+        ),
     ]
 }

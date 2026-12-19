@@ -169,7 +169,10 @@ fn before_the_first_sample() {
     );
     assert!(screen(&buf).contains("waiting for first sample…"));
     let hint = row(&buf, 23);
-    assert!(hint.starts_with(" q quit"), "{hint:?}");
+    assert!(
+        hint.starts_with(" space pause   r reset   ? help   q quit"),
+        "{hint:?}"
+    );
     assert!(!hint.contains("page"), "one page: no page keys: {hint:?}");
 }
 
@@ -351,7 +354,11 @@ fn a_narrow_header_moves_the_interval_to_the_hint_bar() {
 fn the_terminal_look_paints_only_the_tab_chip() {
     let buf = render(&demo_app(Depth::TrueColor, Look::Terminal), 160, 48);
     let painted = cells(&buf).filter(|c| c.bg != Color::Reset).count();
-    assert_eq!(painted, " Overview ".len());
+    assert_eq!(
+        painted,
+        " Overview ▲ ".chars().count(),
+        "the tab chip, marker included"
+    );
 }
 
 #[test]
@@ -368,7 +375,7 @@ fn the_flare_look_paints_every_cell() {
     assert!(!screen(&buf).contains('░'));
     assert_eq!(
         cells(&buf).filter(|c| c.bg == cyan).count(),
-        " Overview ".len()
+        " Overview ▲ ".chars().count()
     );
 }
 
@@ -550,7 +557,9 @@ fn brackets_select_a_gpu_on_the_gpu_page() {
     assert_eq!(detail(&app), Some(1));
     let hint = row(&render(&app, 160, 48), 47);
     assert!(
-        hint.starts_with(" ←→ page   [ ] gpu   ↑↓ scroll   q quit"),
+        hint.starts_with(
+            " ←→ page   [ ] gpu   ↑↓ scroll   space pause   r reset   ? help   q quit"
+        ),
         "{hint:?}"
     );
 }
@@ -885,4 +894,160 @@ fn every_server_layout_is_safe_at_every_size() {
             );
         }
     }
+}
+
+#[test]
+fn space_pauses_and_drops_samples_until_resumed() {
+    let mut app = demo_app(Depth::Mono, Look::Terminal);
+    assert!(press(&mut app, KeyCode::Char(' ')));
+    assert!(app.paused());
+    let buf = render(&app, 160, 48);
+    assert!(row(&buf, 0).contains(" PAUSED "), "{:?}", row(&buf, 0));
+    assert!(
+        row(&buf, 47).contains("space resume"),
+        "{:?}",
+        row(&buf, 47)
+    );
+    let before = app.store().total(&flare::metrics::GENERATED_TOKENS);
+    let mut source = demo::source();
+    let later = app.store().now() + Duration::from_secs(1);
+    let mut batch = Batch::default();
+    source.poll(&mut batch).expect("a demo sample");
+    let event = SourceEvent {
+        source: "flare",
+        at: later,
+        latency: Duration::ZERO,
+        result: Ok(batch),
+    };
+    assert!(!app.update(Msg::Source(event)), "dropped while paused");
+    assert_eq!(app.store().total(&flare::metrics::GENERATED_TOKENS), before);
+    assert!(press(&mut app, KeyCode::Char(' ')));
+    assert!(!app.paused());
+    assert!(!row(&render(&app, 160, 48), 0).contains("PAUSED"));
+}
+
+#[test]
+fn r_clears_the_plots() {
+    let mut app = demo_app(Depth::Mono, Look::Terminal);
+    assert!(cells(&render(&app, 160, 48)).any(|c| is_braille(c.symbol())));
+    assert!(press(&mut app, KeyCode::Char('r')));
+    assert!(
+        !cells(&render(&app, 160, 48)).any(|c| is_braille(c.symbol())),
+        "no history left to plot"
+    );
+}
+
+#[test]
+fn help_shows_keys_legend_and_diagnostics_and_esc_closes_it() {
+    let mut app = demo_app(Depth::Mono, Look::Terminal);
+    assert!(press(&mut app, KeyCode::Char('?')));
+    let text = screen(&render(&app, 160, 48));
+    for expected in [
+        "╭ HELP ",
+        " KEYS",
+        "space",
+        " LEGEND",
+        " DIAGNOSTICS",
+        "terminal  160x48",
+        "gpu       ok, last poll 1.00 ms",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}\n{text}");
+    }
+    assert!(press(&mut app, KeyCode::Esc));
+    assert!(
+        !app.help_open() && !app.quit_requested(),
+        "Esc closes help first"
+    );
+    assert!(!screen(&render(&app, 160, 48)).contains("╭ HELP "));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.quit_requested());
+    // Small windows never panic with help open.
+    let mut small = demo_app(Depth::Mono, Look::Terminal);
+    press(&mut small, KeyCode::Char('?'));
+    for (w, h) in [(40, 12), (10, 3), (1, 1), (0, 0)] {
+        render(&small, w, h);
+    }
+}
+
+#[test]
+fn stale_panels_are_dimmed_and_say_since_when() {
+    let mut app = live_app();
+    let t = app.store().now();
+    app.advance(t + Duration::from_secs(2));
+    assert!(
+        !screen(&render(&app, 160, 48)).contains("stale"),
+        "3 s is the limit"
+    );
+    app.advance(t + Duration::from_secs(5));
+    let buf = render(&app, 160, 48);
+    let text = screen(&buf);
+    assert!(text.contains("╭ GENERATION  — tok/s "), "{text}");
+    assert!(text.contains(" stale 5s ╮"), "{text}");
+    assert!(row(&buf, 1).contains("Overview ▲"), "stale is a notice");
+    let muted = Color::Rgb(0x7E, 0x92, 0xA6);
+    let at = row(&buf, 2).find("GENERATION").expect("the title");
+    let x = u16::try_from(row(&buf, 2)[..at].chars().count()).expect("fits");
+    assert_eq!(buf[(x, 2)].fg, muted, "the title is dimmed");
+}
+
+/// A Flare whose failure counter rises between two polls.
+fn failing_flare() -> App {
+    let mut polls = 0;
+    let fetch: Fetch = Box::new(move |path, _| {
+        if path == "/v1/models" {
+            return Ok(Response {
+                status: 200,
+                body: MODELS.to_owned(),
+            });
+        }
+        polls += 1;
+        let failed = format!("flare_requests_failed_total {}", 1 + polls);
+        Ok(Response {
+            status: 200,
+            body: FIXTURE.replace("flare_requests_failed_total 2", &failed),
+        })
+    });
+    let config = config(&["--no-gpu"]);
+    let feature = flare::feature_with(Box::new(FlareSource::with_fetch(
+        "http://127.0.0.1:8000",
+        fetch,
+        None,
+    )));
+    let mut sources = feature.sources;
+    let store = Store::new(config.interval, feature.derived, feature.alarms);
+    let mut app = App::new(
+        &config,
+        Theme::resolve(&FLARE, Depth::TrueColor, Look::Terminal),
+        || "14:05".to_owned(),
+        store,
+        feature.panels,
+    );
+    for _ in 0..2 {
+        for source in &mut sources {
+            app.update(Msg::Source(poll_once(source.as_mut())));
+        }
+    }
+    app
+}
+
+#[test]
+fn a_recent_failure_raises_an_alert_on_its_tabs_and_figure() {
+    let mut app = failing_flare();
+    let buf = render(&app, 200, 48);
+    assert!(row(&buf, 0).contains("✕ 2 alerts"), "{:?}", row(&buf, 0));
+    assert!(row(&buf, 1).contains("Overview ✕"), "{:?}", row(&buf, 1));
+    assert!(row(&buf, 1).contains("Server ✕"), "{:?}", row(&buf, 1));
+    press(&mut app, KeyCode::Char('2'));
+    let buf = render(&app, 200, 48);
+    let (y, line) = (0..48)
+        .map(|y| (y, row(&buf, y)))
+        .find(|(_, l)| l.contains("FAILED 1 (3 since start)"))
+        .expect("the failure figure");
+    let at = line.find("FAILED 1").expect("found") + "FAILED ".len();
+    let x = u16::try_from(line[..at].chars().count()).expect("fits");
+    assert_eq!(
+        buf[(x, y)].fg,
+        Color::Rgb(0xF0, 0x50, 0x6E),
+        "the change is red"
+    );
 }

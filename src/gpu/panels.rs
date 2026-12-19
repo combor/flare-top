@@ -21,14 +21,14 @@ use crate::{
     ui::{
         frame::PanelFrame,
         panel::{Cx, KeyHint, Page, Panel, Place, Rows, UiState},
-        panels::{Item, PlotPanel, PlotSeries, items_line},
+        panels::{Item, ItemStyle, PlotPanel, PlotSeries, items_line},
         theme::{Hue, Role},
         widgets::meter,
     },
 };
 
 use super::{
-    GpuInfo, GpuInventory, NAME,
+    GpuInfo, GpuInventory, NAME, alarms,
     metrics::{
         DECODER, ENCODER, FAN, LINK_GEN, LINK_WIDTH, LOST, MEM_BUSY, MEM_CLOCK, MEM_RESERVED,
         MEM_TOTAL, MEM_USED, POWER, POWER_LIMIT, PSTATE, SM_CLOCK, TEMP, THROTTLE, UTIL,
@@ -460,7 +460,6 @@ fn one_line(cx: &Cx<'_>, area: Rect, buf: &mut Buffer, line: &str) {
 
 /// One summary line per GPU, for compact mode.
 fn summary_lines(cx: &Cx<'_>, gpus: &[Gpu<'_>]) -> Vec<Line<'static>> {
-    let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
     gpus.iter()
         .map(|g| {
             let items = if g.lost {
@@ -478,7 +477,7 @@ fn summary_lines(cx: &Cx<'_>, gpus: &[Gpu<'_>]) -> Vec<Line<'static>> {
                     Item::new("", status_text(cx, g.status().0, &g.status().1)),
                 ]
             };
-            items_line(&items, muted, value, usize::from(cx.width))
+            items_line(&items, ItemStyle::of(cx.theme), usize::from(cx.width))
         })
         .collect()
 }
@@ -533,8 +532,11 @@ impl Panel for GpuBand {
         let title = Line::styled(format!(" GPUS · {} ", gpus.len()), bold(cx));
         let inner = PanelFrame::new(title).render(cx, area, buf);
         if gpus.len() > MAX_LISTED {
-            let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
-            let line = items_line(&many_items(&gpus), muted, value, usize::from(inner.width));
+            let line = items_line(
+                &many_items(&gpus),
+                ItemStyle::of(cx.theme),
+                usize::from(inner.width),
+            );
             buf.set_line(inner.x, inner.y, &line, inner.width);
             return;
         }
@@ -555,14 +557,7 @@ impl Panel for GpuBand {
     }
 
     fn severity(&self, cx: &Cx<'_>) -> Severity {
-        match shown(cx.store) {
-            Shown::Line(_) => Severity::Quiet,
-            Shown::Gpus(infos) => infos
-                .iter()
-                .map(|i| Gpu::read(cx.store, i).status().0)
-                .max()
-                .unwrap_or(Severity::Quiet),
-        }
+        cx.store.worst(alarms::ALL)
     }
 
     fn visible(&self, store: &Store) -> bool {
@@ -636,6 +631,10 @@ impl Panel for GpuList {
 
     fn keys(&self) -> &[KeyHint] {
         LIST_KEYS
+    }
+
+    fn severity(&self, cx: &Cx<'_>) -> Severity {
+        cx.store.worst(alarms::ALL)
     }
 
     fn visible(&self, store: &Store) -> bool {
@@ -723,6 +722,12 @@ impl Panel for GpuDetail {
         Rows::Fixed(5)
     }
 
+    fn severity(&self, cx: &Cx<'_>) -> Severity {
+        selected(cx.store, cx.ui).map_or(Severity::Quiet, |gpu| {
+            cx.store.worst_at(alarms::ALL, &Instance::Index(gpu.index))
+        })
+    }
+
     fn render(&self, cx: &Cx<'_>, area: Rect, buf: &mut Buffer) {
         let Some(info) = selected(cx.store, cx.ui) else {
             return;
@@ -761,7 +766,7 @@ impl Panel for GpuDetail {
                 buf.set_line(
                     inner.x,
                     y,
-                    &items_line(&items, muted, value, width),
+                    &items_line(&items, ItemStyle::of(cx.theme), width),
                     inner.width,
                 );
                 y += 1;
@@ -797,9 +802,12 @@ impl Panel for GpuDetail {
             return Vec::new();
         };
         let gpu = Gpu::read(cx.store, info);
-        let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
         let [first, _] = GpuDetail::lines(&gpu);
-        vec![items_line(&first, muted, value, usize::from(cx.width))]
+        vec![items_line(
+            &first,
+            ItemStyle::of(cx.theme),
+            usize::from(cx.width),
+        )]
     }
 
     fn visible(&self, store: &Store) -> bool {

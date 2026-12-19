@@ -5,6 +5,7 @@
 //! metrics (one instance per GPU index) and facts. `--demo` runs the same
 //! source over a synthetic backend.
 
+pub mod alarms;
 pub mod metrics;
 #[cfg(feature = "nvml")]
 pub mod nvml;
@@ -45,7 +46,7 @@ pub fn feature_with(source: Box<dyn Source>) -> Feature {
     Feature {
         sources: vec![source],
         derived: Vec::new(),
-        alarms: Vec::new(),
+        alarms: alarms::alarms(),
         panels: panels::panels(),
     }
 }

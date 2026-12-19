@@ -4,7 +4,7 @@ assertion_line: 519
 expression: "snapshot::to_text(&render(&gpu_page(&[\"--demo\"]), 80, 24))"
 ---
  flare-top  ● RUNNING    up 02:29:01    demo-model-8b · demo
- ← →  Overview   GPU   Server
+ ← →  Overview ▲   GPU ▲   Server ▲
 ╭ GPUS · 2 ────────────────────────────────────────────────────────────────────╮
 │ ▸ 0  UTIL █████▏  86%  MEM █████▏ 13.6/16.0 GiB  61/70 W  TEMP 73°C  P0      │
 │   1  UTIL ████▌░  74%  MEM ████▎░ 11.3/16.0 GiB  58/70 W  TEMP 83°C  ▲ therm │
@@ -26,4 +26,4 @@ expression: "snapshot::to_text(&render(&gpu_page(&[\"--demo\"]), 80, 24))"
 │ MEM 13.6/16.0 GiB   RESERVED 345 MiB   MEM BUSY 40%   POWER 61/70 W          │
 │ THROTTLE sw power cap                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ←→ page   [ ] gpu   ↑↓ scroll   q quit                             every 1.0 s
+ ←→ page   [ ] gpu   space pause   r reset   ? help   q quit        every 1.0 s

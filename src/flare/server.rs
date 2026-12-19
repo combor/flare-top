@@ -13,6 +13,7 @@ use ratatui::{
 
 use crate::{
     model::{
+        alarm::Severity,
         fmt,
         metric::{Instance, Metric},
         store::Store,
@@ -20,13 +21,14 @@ use crate::{
     ui::{
         frame::PanelFrame,
         panel::{Cx, Page, Panel, Place, Rows},
-        panels::{Item, PlotPanel, PlotSeries, items_line},
+        panels::{Item, ItemStyle, PlotPanel, PlotSeries, items_line},
         theme::{Hue, Role},
         widgets::splitbar::{self, Part},
     },
 };
 
 use super::{
+    alarms,
     metrics::{
         ACTIVE_REQUESTS, ADMISSION_REJECTIONS, CACHE_LOOKUPS, CACHE_REUSED_TOKENS,
         CACHED_KV_PAGES_IDLE, CACHED_KV_PAGES_PINNED, CACHED_KV_TOKENS, DEVICE_KV_PAGES,
@@ -97,7 +99,8 @@ pub fn panels() -> Vec<Box<dyn Panel>> {
             )
             .title("HOST CACHE")
             .format(fmt::byte_rate)
-            .footer(host_cache, 1),
+            .footer(host_cache, 1)
+            .alarms(&[alarms::HOST_CACHE_FAILED]),
         ),
         Box::new(
             PlotPanel::new(
@@ -106,7 +109,8 @@ pub fn panels() -> Vec<Box<dyn Panel>> {
                 page(70, 3),
             )
             .format(fmt::byte_rate)
-            .footer(offload, 2),
+            .footer(offload, 2)
+            .alarms(alarms::OFFLOAD_ALARMS),
         ),
         Box::new(
             PlotPanel::new(
@@ -146,6 +150,15 @@ fn count(store: &Store, metric: &Metric) -> String {
 /// The change over the last minute, as a count.
 fn recent(store: &Store, metric: &Metric) -> String {
     fmt::known(store.recent(metric), fmt::count)
+}
+
+/// `level` when the metric rose over the last minute, else quiet.
+fn rose(store: &Store, metric: &Metric, level: Severity) -> Severity {
+    if store.recent(metric).is_some_and(|d| d > 0.0) {
+        level
+    } else {
+        Severity::Quiet
+    }
 }
 
 fn bold(cx: &Cx<'_>) -> Style {
@@ -201,18 +214,16 @@ fn largest_first(values: Vec<(String, Option<f64>)>) -> String {
 
 /// Lines of items in a frame's inner area, the first one bright.
 fn draw_lines(cx: &Cx<'_>, inner: Rect, buf: &mut Buffer, lines: &[Vec<Item>]) {
-    let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
     for (y, items) in (inner.y..inner.bottom()).zip(lines) {
-        let line = items_line(items, muted, value, usize::from(inner.width));
+        let line = items_line(items, ItemStyle::of(cx.theme), usize::from(inner.width));
         buf.set_line(inner.x, y, &line, inner.width);
     }
 }
 
 fn summary_lines(cx: &Cx<'_>, lines: &[Vec<Item>]) -> Vec<Line<'static>> {
-    let (muted, value) = (cx.theme.role(Role::Muted), cx.theme.role(Role::Text));
     lines
         .iter()
-        .map(|items| items_line(items, muted, value, usize::from(cx.width)))
+        .map(|items| items_line(items, ItemStyle::of(cx.theme), usize::from(cx.width)))
         .collect()
 }
 
@@ -242,10 +253,12 @@ impl Requests {
                 format!("{} / {total} active", fmt::count(active)),
             ));
         }
-        for (metric, label) in [(&PENDING_REQUESTS, "QUEUED"), (&PARKED_REQUESTS, "PARKED")] {
-            if store.has(metric) {
-                slots.push(Item::new(label, count(store, metric)));
-            }
+        if store.has(&PENDING_REQUESTS) {
+            let stuck = store.worst(&[alarms::QUEUE_STUCK]);
+            slots.push(Item::new("QUEUED", count(store, &PENDING_REQUESTS)).tone(stuck));
+        }
+        if store.has(&PARKED_REQUESTS) {
+            slots.push(Item::new("PARKED", count(store, &PARKED_REQUESTS)));
         }
         if let (Some(item), true) = (slots.last_mut(), store.has(&SWAPPED_REQUESTS)) {
             item.note = Some(format!("({} swapped)", count(store, &SWAPPED_REQUESTS)));
@@ -291,17 +304,18 @@ impl Requests {
         lines.push(totals);
 
         let mut trouble = vec![Item::new("IN 60 s", String::new())];
-        for (metric, label) in [
-            (&REQUESTS_FAILED, "FAILED"),
-            (&REQUESTS_CANCELLED, "CANCELLED"),
-            (&PREEMPTIONS, "PREEMPTED"),
+        for (metric, label, level) in [
+            (&REQUESTS_FAILED, "FAILED", Severity::Alert),
+            (&REQUESTS_CANCELLED, "CANCELLED", Severity::Notice),
+            (&PREEMPTIONS, "PREEMPTED", Severity::Notice),
         ] {
             if store.has(metric) {
-                trouble.push(Item::noted(
+                let item = Item::noted(
                     label,
                     recent(store, metric),
                     format!("({} since start)", count(store, metric)),
-                ));
+                );
+                trouble.push(item.tone(rose(store, metric, level)));
             }
         }
         if trouble.len() > 1 {
@@ -312,10 +326,13 @@ impl Requests {
             // One item per reason, so a narrow window loses the last ones, not all.
             let mut rejected = vec![Item::new("REJECTED IN 60 s", String::new())];
             for (reason, v) in by_label(store, &ADMISSION_REJECTIONS, true) {
-                rejected.push(Item::new(
-                    "",
-                    format!("{reason} {}", fmt::known(v, fmt::count)),
-                ));
+                let tone = if v.is_some_and(|v| v > 0.0) {
+                    Severity::Notice
+                } else {
+                    Severity::Quiet
+                };
+                let item = Item::new("", format!("{reason} {}", fmt::known(v, fmt::count)));
+                rejected.push(item.tone(tone));
             }
             let total: f64 = by_label(store, &ADMISSION_REJECTIONS, false)
                 .iter()
@@ -364,6 +381,10 @@ impl Panel for Requests {
 
     fn place(&self) -> Place {
         Place::full(Page::SERVER, 10, 9)
+    }
+
+    fn severity(&self, cx: &Cx<'_>) -> Severity {
+        cx.store.worst(alarms::REQUEST_ALARMS)
     }
 
     fn rows(&self, cx: &Cx<'_>) -> Rows {
@@ -500,7 +521,7 @@ impl KvBar {
     /// The share in use, and whether it is an estimate: request plus reserved
     /// pages over all pages, else Flare's usage ratio, else what is neither
     /// cached nor free.
-    fn in_use(store: &Store) -> Option<(f64, bool)> {
+    pub(crate) fn in_use(store: &Store) -> Option<(f64, bool)> {
         let pages = (
             store.latest(&REQUEST_KV_PAGES),
             store.latest(&RESERVED_KV_PAGES),
@@ -526,10 +547,8 @@ impl KvBar {
         let total = latest(&TOTAL_KV_TOKENS);
         if let (Some((share, estimate)), Some(total)) = (KvBar::in_use(store), total) {
             let mark = if estimate { "≈" } else { "" };
-            figures.push(Item::new(
-                "IN USE",
-                format!("{mark}{}", tokens(share * total)),
-            ));
+            let item = Item::new("IN USE", format!("{mark}{}", tokens(share * total)));
+            figures.push(item.tone(store.worst(&[alarms::KV_HIGH])));
         }
         if let Some(cached) = latest(&CACHED_KV_TOKENS) {
             let item = match (
@@ -592,6 +611,10 @@ impl Panel for KvBar {
 
     fn place(&self) -> Place {
         Place::full(Page::SERVER, 40, 8)
+    }
+
+    fn severity(&self, cx: &Cx<'_>) -> Severity {
+        cx.store.worst(&[alarms::KV_HIGH])
     }
 
     fn rows(&self, cx: &Cx<'_>) -> Rows {
@@ -692,14 +715,15 @@ fn host_cache(store: &Store) -> Vec<Vec<Item>> {
         }
     }
     if store.has(&HOST_CACHE_STORE_FAILED) {
-        items.push(Item::new(
+        let item = Item::new(
             "FAILED IN 60 s",
             format!(
                 "{} stores · {} fetches",
                 recent(store, &HOST_CACHE_STORE_FAILED),
                 recent(store, &HOST_CACHE_FETCH_FAILED)
             ),
-        ));
+        );
+        items.push(item.tone(store.worst(&[alarms::HOST_CACHE_FAILED])));
     }
     vec![items]
 }
@@ -725,7 +749,8 @@ fn offload(store: &Store) -> Vec<Vec<Item>> {
         Item::new(
             "LAST ERROR",
             fmt::known(store.latest(&OFFLOAD_LAST_ERROR), transfer_error),
-        ),
+        )
+        .tone(store.worst(&[alarms::OFFLOAD_FATAL, alarms::OFFLOAD_ERROR])),
         Item::new(
             "IN 60 s",
             format!(
@@ -733,7 +758,12 @@ fn offload(store: &Store) -> Vec<Vec<Item>> {
                 recent(store, &OFFLOAD_REJECTED),
                 recent(store, &OFFLOAD_CANCELED)
             ),
-        ),
+        )
+        .tone(rose(store, &OFFLOAD_REJECTED, Severity::Alert).max(rose(
+            store,
+            &OFFLOAD_CANCELED,
+            Severity::Notice,
+        ))),
         Item::new(
             "COMMANDS",
             fmt::known(store.latest(&OFFLOAD_SUBMITTED), per_second),
