@@ -10,6 +10,9 @@ publish = false
 
 [dependencies]
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 
 [profile.release]
 lto = "thin"
