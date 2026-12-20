@@ -51,4 +51,10 @@ impl<'a> Window<'a> {
         }
         Some(self.delta(num)? / den)
     }
+
+    /// `ratio`, but 0 while the denominator did not move.
+    pub fn ratio_or_zero(&self, num: &Metric, den: &Metric) -> Option<f64> {
+        let (num, den) = (self.delta(num)?, self.delta(den)?);
+        Some(if den == 0.0 { 0.0 } else { num / den })
+    }
 }

@@ -16,18 +16,20 @@ const NANOS: f64 = 1e9;
 /// Acceptance (drafts accepted per round), depth (drafts per verify step,
 /// zero-draft rounds included), the estimated weight bandwidth (verify steps
 /// per second times the declared decode weight bytes), engine busy time and
-/// step time, the three cache hit rates, and Flare's CPU use.
+/// step time, the three cache hit rates, and Flare's CPU use. The plotted
+/// ratios (acceptance, depth, prefix and engram hit rates) read 0 while their
+/// denominator did not move, so an idle server draws 0, not a gap.
 pub fn derived() -> Vec<Derived> {
     vec![
         Derived {
             out: &ACCEPTANCE,
             needs: &[&ACCEPTED_DRAFT_TOKENS, &DRAFT_REQUEST_ROUNDS],
-            calc: |w| w.ratio(&ACCEPTED_DRAFT_TOKENS, &DRAFT_REQUEST_ROUNDS),
+            calc: |w| w.ratio_or_zero(&ACCEPTED_DRAFT_TOKENS, &DRAFT_REQUEST_ROUNDS),
         },
         Derived {
             out: &DEPTH,
             needs: &[&VERIFICATION_DRAFT_TOKENS, &VERIFICATION_REQUEST_ROUNDS],
-            calc: |w| w.ratio(&VERIFICATION_DRAFT_TOKENS, &VERIFICATION_REQUEST_ROUNDS),
+            calc: |w| w.ratio_or_zero(&VERIFICATION_DRAFT_TOKENS, &VERIFICATION_REQUEST_ROUNDS),
         },
         Derived {
             out: &WEIGHT_BANDWIDTH,
@@ -50,7 +52,7 @@ pub fn derived() -> Vec<Derived> {
         Derived {
             out: &PREFIX_HIT_RATE,
             needs: &[&CACHE_HITS, &CACHE_LOOKUPS],
-            calc: |w| Some(w.ratio(&CACHE_HITS, &CACHE_LOOKUPS)? * 100.0),
+            calc: |w| Some(w.ratio_or_zero(&CACHE_HITS, &CACHE_LOOKUPS)? * 100.0),
         },
         Derived {
             out: &HOST_HIT_RATE,
@@ -62,7 +64,12 @@ pub fn derived() -> Vec<Derived> {
             needs: &[&ENGRAM_HITS, &ENGRAM_MISSES],
             calc: |w| {
                 let (hits, misses) = (w.delta(&ENGRAM_HITS)?, w.delta(&ENGRAM_MISSES)?);
-                (hits + misses > 0.0).then(|| hits / (hits + misses) * 100.0)
+                let total = hits + misses;
+                Some(if total > 0.0 {
+                    hits / total * 100.0
+                } else {
+                    0.0
+                })
             },
         },
         Derived {

@@ -844,6 +844,28 @@ mod tests {
     }
 
     #[test]
+    fn ratio_or_zero_reads_an_idle_window_as_zero() {
+        let derived = vec![Derived {
+            out: &BOTH,
+            needs: &[&TOKENS, &ROUNDS],
+            calc: |w| w.ratio_or_zero(&TOKENS, &ROUNDS),
+        }];
+        let mut store = Store::new(secs(1), derived, Vec::new());
+        let t0 = Instant::now();
+        store.ingest(ok(t0, 1, &[(&TOKENS, 0.0), (&ROUNDS, 0.0)]));
+        assert_eq!(store.latest(&BOTH), None, "no baseline yet");
+        store.ingest(ok(t0 + secs(1), 1, &[(&TOKENS, 30.0), (&ROUNDS, 10.0)]));
+        assert_eq!(store.latest(&BOTH), Some(3.0));
+        for n in 2..=4 {
+            store.ingest(ok(t0 + secs(n), 1, &[(&TOKENS, 30.0), (&ROUNDS, 10.0)]));
+        }
+        assert_eq!(store.latest(&BOTH), Some(0.0), "no rounds in the window");
+        store.ingest(failed(t0 + secs(5)));
+        store.advance(t0 + secs(20));
+        assert_eq!(store.latest(&BOTH), None, "stale data stays unknown");
+    }
+
+    #[test]
     fn facts_are_replaced() {
         let t0 = Instant::now();
         let mut store = store();
