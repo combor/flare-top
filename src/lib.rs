@@ -2,7 +2,7 @@
 //! its NVIDIA GPUs.
 //!
 //! The crate is a library plus a thin binary (`src/main.rs`), so the tests in
-//! `tests/` can reach every module. `docs/design.md` describes the design.
+//! `tests/` can reach every module.
 
 pub mod app;
 pub mod cli;

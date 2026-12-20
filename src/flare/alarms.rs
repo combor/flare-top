@@ -1,4 +1,4 @@
-//! Flare's alarms (docs/design.md, section 2.11). The store debounces them;
+//! Flare's alarms. The store debounces them;
 //! panels ask for the worst raised level among the names they show.
 //!
 //! Totals are never alarming on their own, only their change over the last

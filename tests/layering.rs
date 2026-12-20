@@ -1,4 +1,4 @@
-//! Layer boundaries, checked by reading the source (docs/design.md, section 4.2).
+//! Layer boundaries, checked by reading the source.
 //!
 //! Each layer knows only the layers below it: `model` knows no terminal, HTTP or
 //! NVML; `ui` knows no Flare, GPU, HTTP or NVML; one file each may touch NVML

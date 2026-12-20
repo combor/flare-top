@@ -431,7 +431,7 @@ pub fn assemble(config: &Config) -> Parts {
     }
 }
 
-/// Runs flare-top; the exit code follows docs/design.md section 7.1.
+/// Runs flare-top: exit 0 normally, 1 when `--once` read nothing essential or on a runtime error.
 pub fn run(config: &Config) -> ExitCode {
     match &config.mode {
         Mode::Once { verbose } => return once::run(config, *verbose),

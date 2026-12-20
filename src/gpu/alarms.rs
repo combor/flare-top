@@ -1,4 +1,4 @@
-//! GPU alarms (docs/design.md, section 2.11), one state per GPU. Hardware
+//! GPU alarms, one state per GPU. Hardware
 //! throttling and heat must persist for two samples to raise and stay raised
 //! five seconds after they clear, so a single odd reading does not flash.
 

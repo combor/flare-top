@@ -146,11 +146,10 @@ jobs:
             printf '%s\n' "$files"
             exit 1
           fi
-      # Documentation describes the current state. docs/design.md is the design
-      # record written before the code, so it is not checked. Warnings only.
+      # Documentation describes the current state. Warnings only.
       - name: History words in documentation
         run: |
-          git ls-files '*.md' ':!docs/design.md' |
+          git ls-files '*.md' |
             xargs -r grep -nwiE 'now|no longer|instead of' |
             while IFS=: read -r file line _; do
               echo "::warning file=$file,line=$line::history word in documentation; describe the current state"

@@ -1,5 +1,5 @@
-//! The extension recipes of docs/design.md section 4.6, compiled and run
-//! against the real types, so the recipes stay true.
+//! The extension recipes, compiled and run against the real types: a new
+//! source, a panel that draws itself, a derived figure and a page.
 
 use std::time::Duration;
 
